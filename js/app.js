@@ -1,0 +1,318 @@
+/* Wo ist Wichtrup – Oberfläche für TFT (Host), Team-iPads und Wichtrup-iPad. */
+(function () {
+  'use strict';
+  const {Game, TNAME} = window.WG;
+  const {esc} = window.WMap;
+  const B = window.BOARD;
+  const $ = s => document.querySelector(s);
+  const app = $('#app');
+  const params = new URLSearchParams(location.search);
+  const LOCAL = params.get('local') === '1';
+  // Im Testmodus teilen sich alle Tabs den localStorage: iPads merken sich ihre Kennung dann nur pro Tab.
+  const mk = area => ({
+    get(k) { try { return JSON.parse(area().getItem(k)); } catch (e) { return null; } },
+    set(k, v) { try { area().setItem(k, JSON.stringify(v)); } catch (e) {} },
+    del(k) { try { area().removeItem(k); } catch (e) {} }
+  });
+  const store = mk(() => localStorage);
+  const padStore = LOCAL ? mk(() => sessionStorage) : store;
+  const ICON = {taxi: 'Taxi', bus: 'Bus', ubahn: 'U-Bahn', boot: 'Boot'};
+  const chip = (t, extra = '') => `<span class="chip ${t} ${extra}">${ICON[t] || esc(t)}</span>`;
+  const banner = right => `<div class="banner"><svg class="glass" viewBox="0 0 64 64" aria-hidden="true"><circle cx="26" cy="26" r="18" fill="none" stroke="#000" stroke-width="7"/><line x1="40" y1="40" x2="58" y2="58" stroke="#000" stroke-width="9" stroke-linecap="round"/></svg><h1 class="logo">Wo ist Wichtrup</h1><div class="tag">${right || ''}</div></div>`;
+  const baseUrl = () => location.origin + location.pathname;
+  const qrSvg = text => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: 6, margin: 2, scalable: true}); } catch (e) { return ''; } };
+  let clockOffset = 0;
+  const serverNow = () => Date.now() + clockOffset;
+  const secsLeft = v => Math.max(0, Math.ceil((v.deadline - serverNow()) / 1000));
+
+  // ---------------- Startseite ----------------
+  function home() {
+    app.innerHTML = banner('<b>Das Physik-Fangspiel</b>durch Telgte') + `<div class="home">
+      <div class="card"><h2>Spiel leiten</h2><p class="mut">Auf dem Computer am TFT öffnen. Er zeigt die Karte und hostet das Spiel.</p><button class="main" id="h">Neues Spiel am TFT starten</button></div>
+      <div class="card"><h2>Mitspielen</h2><p class="mut">QR-Code am TFT scannen oder den Spielcode eingeben.</p><div class="row"><input type="text" id="c" placeholder="Spielcode" autocapitalize="off" style="max-width:220px"><button class="go" id="j">Beitreten</button></div></div>
+      <p class="mut">Zum Ausprobieren auf einem Gerät: <a href="?host=1&local=1">Testmodus (alles in Tabs eines Browsers)</a></p></div>`;
+    $('#h').onclick = () => { location.search = '?host=1' + (LOCAL ? '&local=1' : ''); };
+    $('#j').onclick = () => { const c = $('#c').value.trim().toLowerCase(); if (c) location.search = '?join=' + encodeURIComponent(c) + (LOCAL ? '&local=1' : ''); };
+  }
+
+  // ---------------- Host / TFT ----------------
+  function hostView() {
+    let saved = store.get('ww-host');
+    const code = (saved && saved.code) || WNet.randomId(5);
+    const pin = (saved && saved.pin) || String(1000 + Math.floor(Math.random() * 9000));
+    const game = new Game(B, window.QUESTIONS);
+    if (saved && saved.game) Object.assign(game, saved.game, {used: new Set(saved.game.used || [])});
+    let showWQr = false, flash = null, lastSeenKey = game.lastSeen ? game.lastSeen.move : -1, lastPhase = game.phase, mapApi = null, mapPhase = null;
+
+    const save = () => {
+      const g = {};
+      ['settings', 'teams', 'w', 'phase', 'move', 'round', 'deadline', 'lastSeen', 'reveals', 'results', 'log', 'winner', 'winText', 'paused'].forEach(k => { g[k] = game[k]; });
+      g.used = [...game.used];
+      store.set('ww-host', {code, pin, game: g});
+    };
+    const net = WNet.host(code, LOCAL, {
+      message: onMsg,
+      leave: cid => { game.setConnected(cid, false); update(); },
+      status: () => render(),
+      idTaken: () => { store.del('ww-host'); location.reload(); }
+    });
+    // alle Geräte nach Neuladen als "getrennt" markieren, bis sie sich melden
+    game.teams.forEach(t => { t.connected = false; }); if (game.w) game.w.connected = false;
+
+    function onMsg(cid, m) {
+      if (!m || typeof m !== 'object') return;
+      if (m.t === 'hello') {
+        if (m.role === 'wichtrup') {
+          if (String(m.pin) !== pin) { net.send(cid, {t: 'error', msg: 'Falsche PIN für Wichtrup.'}); return; }
+          if (game.w && game.w.id && game.w.id !== cid && game.w.connected) { net.send(cid, {t: 'error', msg: 'Wichtrup ist schon verbunden.'}); return; }
+          game.setWichtrup(cid);
+        } else {
+          const t = game.addTeam(cid, m.name);
+          if (!t) { net.send(cid, {t: 'error', msg: game.phase === 'lobby' ? 'Das Spiel ist voll (12 Teams).' : 'Das Spiel läuft schon.'}); return; }
+        }
+        game.setConnected(cid, true);
+      } else if (m.t === 'rename' && game.phase === 'lobby') { const t = game.teams.find(x => x.id === cid); if (t) t.name = String(m.name || '').slice(0, 24) || t.name; }
+      else if (m.t === 'answer') game.answer(cid, +m.idx);
+      else if (m.t === 'move') game.moveTeam(cid, m.type, +m.to);
+      else if (m.t === 'doppel') game.useDoppel(cid);
+      else if (m.t === 'skip') game.skipMove(cid);
+      else if (m.t === 'wmove' && game.w && game.w.id === cid) game.moveWichtrup(m.type, +m.to, !!m.tarn);
+      update();
+    }
+    function sendAll() {
+      net.clients().forEach(cid => {
+        const v = game.w && game.w.id === cid ? game.viewForWichtrup() : game.viewForTeam(cid);
+        net.send(cid, {t: 'view', role: game.w && game.w.id === cid ? 'wichtrup' : 'team', v});
+      });
+    }
+    function update() { save(); sendAll(); render(); }
+    setInterval(() => { if (game.tick()) update(); else tickRender(); }, 500);
+    setInterval(sendAll, 4000);
+
+    function settingsHtml() {
+      const s = game.settings;
+      const sl = (id, label, val, min, max) => `<label class="sl">${label}<output id="o-${id}">${val}</output><input type="range" id="s-${id}" min="${min}" max="${max}" value="${val}"></label>`;
+      return `<div class="card"><h3>Regeln</h3><div style="display:grid;gap:8px;margin-top:8px">
+        ${sl('grade', 'Klassenstufe', s.grade, 7, 13)}
+        ${sl('maxMoves', 'Wichtrup gewinnt nach Zügen', s.maxMoves, 6, 30)}
+        ${sl('bus-f', 'Bus je Team', s.bus.f, 0, 10)}${sl('bus-w', 'Bus für Wichtrup', s.bus.w, 0, 10)}
+        ${sl('ubahn-f', 'U-Bahn je Team', s.ubahn.f, 0, 10)}${sl('ubahn-w', 'U-Bahn für Wichtrup', s.ubahn.w, 0, 10)}
+        ${sl('boot-f', 'Boot je Team', s.boot.f, 0, 10)}${sl('boot-w', 'Boot für Wichtrup', s.boot.w, 0, 10)}
+        ${sl('doppel', 'Doppelzug je Team', s.doppel, 0, 5)}${sl('tarnung', 'Tarnung für Wichtrup', s.tarnung, 0, 5)}
+        <p class="mut">Taxi ist immer unbegrenzt. Aufdeckung: zu Beginn und nach jedem 5. Zug. Zeit für Antwort und Zug: 60 s.</p></div></div>`;
+    }
+    function bindSettings() {
+      document.querySelectorAll('.sl input').forEach(inp => inp.addEventListener('input', () => {
+        const id = inp.id.slice(2), v = +inp.value; $('#o-' + id).textContent = v;
+        const [k, who] = id.split('-'); const patch = {};
+        if (who) patch[k] = {[who]: v}; else patch[k] = v;
+        game.setSettings(patch); save(); sendAll();
+      }));
+    }
+
+    function render() {
+      const v = game.viewForHost();
+      if (lastSeenKey !== (game.lastSeen ? game.lastSeen.move : -1)) {
+        lastSeenKey = game.lastSeen ? game.lastSeen.move : -1;
+        if (game.phase !== 'lobby' && game.phase !== 'end') { flash = {text: 'Wichtrup gesichtet!', sub: 'Feld ' + game.lastSeen.pos + (game.lastSeen.move ? ' nach Zug ' + game.lastSeen.move : ' zum Start'), until: Date.now() + 6000}; }
+      }
+      const status = net.status === 'online' ? '' : `<span class="conn">Verbindung: ${esc(net.status)}</span>`;
+      const joinUrl = baseUrl() + '?join=' + code + (LOCAL ? '&local=1' : '');
+      const wUrl = baseUrl() + '?join=' + code + '&role=wichtrup&pin=' + pin + (LOCAL ? '&local=1' : '');
+      let side = '';
+      if (game.phase === 'lobby') {
+        side = `<div class="card"><h3>Beitreten</h3><div class="row" style="margin-top:8px;align-items:flex-start"><div class="qr">${qrSvg(joinUrl)}</div><div><p class="mut">Spielcode</p><div class="code">${esc(code)}</div>${status}</div></div></div>
+          <div class="card"><h3>Teams (${game.teams.length}/12)</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<button class="st" data-kick="${esc(t.id)}" style="min-height:32px;padding:2px 8px">entfernen</button></div>`).join('') || '<p class="mut">Noch niemand da.</p>'}</div></div>
+          <div class="card"><h3>Wichtrup</h3><p class="mut" style="margin:4px 0 8px">${game.w && game.w.connected ? 'Wichtrup-iPad ist verbunden.' : 'Noch nicht verbunden. QR nur für dich, nicht für die Klasse!'}</p>
+          <button id="wqr">${showWQr ? 'QR verbergen' : 'Wichtrup-QR zeigen'}</button>${showWQr ? `<div class="qr" style="margin-top:8px">${qrSvg(wUrl)}</div><p class="mut">PIN ${esc(pin)}</p>` : ''}</div>
+          ${settingsHtml()}
+          <button class="go" id="start" ${game.teams.length ? '' : 'disabled'}>Spiel starten</button>`;
+      } else {
+        const nextReveal = Math.ceil((game.move + 1) / game.settings.revealEvery) * game.settings.revealEvery;
+        const head = game.phase === 'hunt' ? `<div class="phase"><div class="row"><div><h3>Runde ${game.round}: Fänger sind dran</h3><p style="margin:4px 0 0">Frage beantworten und ziehen</p></div><div class="big" id="cd" style="margin-left:auto">${secsLeft(Object.assign({}, v, {now: Date.now()}))}</div></div></div>`
+          : game.phase === 'wichtrup' ? `<div class="phase"><h3>Wichtrup ist am Zug</h3><p style="margin:4px 0 0">Er wählt geheim sein nächstes Feld ${game.w && game.w.connected ? '' : '(Wichtrup-iPad nicht verbunden!)'}</p></div>`
+            : `<div class="win"><h2>${game.winner === 'faenger' ? 'Die Fänger gewinnen!' : 'Wichtrup gewinnt!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(game.winText)}</p></div>`;
+        const teams = `<div class="card"><h3>Teams</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => {
+          const st = game.phase === 'hunt' ? (t.answer === null ? 'überlegt …' : t.correct === false ? 'falsch' : t.moved ? 'gezogen' : 'richtig, zieht …') : 'Feld ' + t.pos;
+          return `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<span class="st">${esc(st)} · B${t.tickets.bus} U${t.tickets.ubahn} S${t.tickets.boot}</span></div>`;
+        }).join('')}</div></div>`;
+        const log = `<div class="card"><h3>Wichtrups Züge (${game.move}/${game.settings.maxMoves})</h3><div class="log" style="margin-top:8px">${game.log.map(l => chip(l.type, l.reveal ? 'seen' : '')).join('')}${game.phase !== 'end' ? `<span class="chip next">nächste Sichtung nach Zug ${nextReveal}</span>` : ''}</div>
+          <p class="mut" style="margin-top:6px">${game.lastSeen ? 'Zuletzt gesehen: Feld ' + game.lastSeen.pos + (game.lastSeen.move ? ' nach Zug ' + game.lastSeen.move : ' (Start)') : ''}${game.log.some(l => l.tarn) ? ' · Wichtrup hat sich getarnt!' : ''}</p></div>`;
+        const res = game.results.length && game.phase !== 'hunt' ? `<div class="card"><h3>Fragen der letzten Runde</h3><div class="res" style="margin-top:8px">${game.results.map(r => `<div style="border-color:${r.color}"><b>${esc(r.team)}:</b> ${esc(r.text)}<br>${r.answer === null ? '<span class="no">keine Antwort</span>' : r.ok ? '<span class="ok">richtig</span>' : `<span class="no">falsch</span> (${esc(r.answers[r.answer])})`} · Lösung: ${esc(r.answers[r.correct])}${r.expl ? `<br><span class="mut">${esc(r.expl)}</span>` : ''}</div>`).join('')}</div></div>` : '';
+        const ctl = `<div class="row">${game.phase === 'hunt' ? '<button id="endHunt">Runde jetzt beenden</button>' : ''}<button class="warn" id="reset">Neues Spiel</button>${status}</div>`;
+        side = head + teams + log + res + ctl;
+      }
+      app.innerHTML = banner(game.phase === 'lobby' ? '<b>Spielcode ' + esc(code) + '</b>Scannt den QR-Code' : `<b>Zug ${game.move} von ${game.settings.maxMoves}</b>Runde ${game.round}`) +
+        `<div class="tft"><div class="mapbox" id="mapbox"></div><div class="side">${side}</div></div>` +
+        (flash && flash.until > Date.now() ? `<div class="flash">${esc(flash.text)}<small>${esc(flash.sub)}</small></div>` : '');
+      drawMap();
+      bind();
+    }
+    function drawMap() {
+      const box = $('#mapbox');
+      if (!mapApi || !document.body.contains(mapApi.svg)) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'map');
+        mapApi = WMap.create(svg, B); mapApi.svg = svg;
+      }
+      box.appendChild(mapApi.svg);
+      const teams = game.phase === 'lobby' ? [] : game.teams;
+      let w = null;
+      if (game.phase === 'end' && game.w) { w = {pos: game.w.pos, label: 'Wichtrup'}; mapApi.path(game.w.history); }
+      else { mapApi.path(null); if (game.lastSeen && game.phase !== 'lobby') w = {pos: game.lastSeen.pos, ghost: true, label: game.lastSeen.move ? 'Zug ' + game.lastSeen.move : 'Start'}; }
+      mapApi.figures(teams, w);
+      if (game.phase === 'lobby') mapApi.targets([game.startField()], null, 'var(--green)'); else mapApi.targets([], null);
+    }
+    function bind() {
+      const on = (id, fn) => { const e = $('#' + id); if (e) e.onclick = fn; };
+      on('start', () => { if (game.start()) update(); });
+      on('wqr', () => { showWQr = !showWQr; render(); });
+      on('endHunt', () => { game.endHunt(); update(); });
+      let armed = 0;
+      on('reset', ev => { if (Date.now() - armed > 3000) { armed = Date.now(); ev.target.textContent = 'Wirklich neu starten?'; return; } store.del('ww-host'); location.reload(); });
+      document.querySelectorAll('[data-kick]').forEach(b => { b.onclick = () => { game.removeTeam(b.dataset.kick); net.send(b.dataset.kick, {t: 'error', msg: 'Ihr wurdet aus dem Spiel entfernt.'}); update(); }; });
+      if (game.phase === 'lobby') bindSettings();
+    }
+    function tickRender() {
+      const cd = $('#cd');
+      if (cd) cd.textContent = Math.max(0, Math.ceil((game.deadline - Date.now()) / 1000));
+      if (flash && flash.until < Date.now()) { flash = null; const f = document.querySelector('.flash'); if (f) f.remove(); }
+      if (game.phase === 'hunt') {
+        // Status der Teams live aktualisieren, ohne die Seite neu aufzubauen, nur wenn sich etwas geändert hat
+        const key = game.teams.map(t => [t.answer, t.moved, t.pos, t.connected].join()).join('|');
+        if (key !== tickRender.key) { tickRender.key = key; render(); }
+      }
+    }
+    save();
+    render();
+    sendAll();
+  }
+
+  // ---------------- iPads (Team und Wichtrup) ----------------
+  function padView(code, role) {
+    const pin = params.get('pin') || '';
+    const key = 'ww-' + role + '-' + code;
+    let me = padStore.get(key) || {};
+    if (!me.cid) { me.cid = WNet.randomId(10); padStore.set(key, me); }
+    let view = null, error = '', mapApi = null, conn = 'connecting', pending = null, lastKey = '';
+
+    const net = WNet.client(code, LOCAL, me.cid, {
+      open: () => { if (role === 'wichtrup') net.send({t: 'hello', cid: me.cid, role, pin}); else if (me.name) net.send({t: 'hello', cid: me.cid, role, name: me.name}); render(); },
+      message: m => {
+        if (!m) return;
+        if (m.t === 'error') { error = m.msg; render(); return; }
+        if (m.t === 'view') { view = m.v; clockOffset = m.v.now - Date.now(); error = ''; render(); }
+      },
+      status: s => { conn = s; const c = $('#conn'); if (c) c.textContent = s === 'online' ? '' : 'Verbindung: ' + s; }
+    });
+    setInterval(() => {
+      const t = $('#timer'); if (t && view) { const s = secsLeft(view); t.textContent = s + ' s'; const b = $('#tbar'); if (b) b.style.width = (s / 60 * 100) + '%'; }
+      if (role === 'team' && !me.name) return;
+      if (conn === 'online' && !view) net.send({t: 'hello', cid: me.cid, role, name: me.name, pin});
+    }, 1000);
+
+    function nameScreen() {
+      app.innerHTML = banner('<b>Mitspielen</b>Spielcode ' + esc(code)) + `<div class="pad"><div class="card"><h2>Wie heißt euer Team?</h2><p class="mut">Die Farbe eurer Figur bekommt ihr automatisch.</p><div class="row" style="margin-top:10px"><input type="text" id="nm" maxlength="24" placeholder="Teamname"><button class="go" id="ok">Los</button></div></div></div>`;
+      const go = () => { const n = $('#nm').value.trim(); if (!n) return; me.name = n; padStore.set(key, me); net.send({t: 'hello', cid: me.cid, role, name: n}); render(); };
+      $('#ok').onclick = go; $('#nm').onkeydown = e => { if (e.key === 'Enter') go(); };
+    }
+
+    function ensureMap() {
+      if (!mapApi) { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'map'); mapApi = WMap.create(svg, B); mapApi.svg = svg; }
+      const box = $('#padmap'); if (box) box.appendChild(mapApi.svg);
+    }
+    function chooser(to, types, send) {
+      const sh = $('#sheet');
+      if (types.length === 1) { send(types[0], to); return; }
+      sh.hidden = false;
+      sh.innerHTML = `<h3>Wie wollt ihr zu Feld ${to}?</h3><div class="row">${types.map(t => `<button data-t="${t}" class="${t === 'taxi' ? '' : 'main'}">${ICON[t]}</button>`).join('')}<button id="cx">Abbrechen</button></div>`;
+      sh.querySelectorAll('[data-t]').forEach(b => { b.onclick = () => { sh.hidden = true; send(b.dataset.t, to); }; });
+      $('#cx').onclick = () => { sh.hidden = true; };
+    }
+    function targetsFrom(reach) {
+      const by = new Map();
+      Object.keys(reach || {}).forEach(t => reach[t].forEach(id => { if (!by.has(id)) by.set(id, []); by.get(id).push(t); }));
+      return by;
+    }
+
+    function render() {
+      if (role === 'team' && !me.name) { nameScreen(); return; }
+      if (!view) {
+        app.innerHTML = banner('<b>Spielcode ' + esc(code) + '</b>') + `<div class="pad"><div class="status">${error ? esc(error) : 'Verbinde mit dem Spiel …'}</div><p class="mut" id="conn"></p></div>`;
+        return;
+      }
+      const v = view;
+      // Neu zeichnen nur bei Änderungen (Timer läuft separat)
+      const k = JSON.stringify([v.phase, v.round, v.move, v.answer, v.correct, v.canMove, v.canDoppel, v.me && v.me.pos, v.w && v.w.pos, v.teams.map(t => t.pos + (t.connected ? '' : 'x')).join(), v.lastSeen && v.lastSeen.move, error, (v.settings && JSON.stringify(v.settings))]);
+      if (k === lastKey) return; lastKey = k;
+      if (role === 'wichtrup') renderW(v); else renderTeam(v);
+    }
+
+    function header(v, title) {
+      return banner(`<b>${title}</b>${v.phase === 'lobby' ? 'Warten auf Start' : 'Zug ' + v.move + ' von ' + v.maxMoves}`);
+    }
+    function figuresFor(v, showW) {
+      mapApi.figures(v.phase === 'lobby' ? [] : v.teams, showW);
+    }
+
+    function renderTeam(v) {
+      const m = v.me;
+      if (!m) { app.innerHTML = banner('') + `<div class="pad"><div class="status">${esc(error || 'Ihr seid (noch) nicht im Spiel.')}</div></div>`; return; }
+      let top = '';
+      const tickets = `<div class="tickets">${chip('taxi')} ${chip('bus')} ×${m.tickets.bus ?? '–'} ${chip('ubahn')} ×${m.tickets.ubahn ?? '–'} ${chip('boot')} ×${m.tickets.boot ?? '–'} <span class="chip next">Doppelzug ×${m.tickets.doppel ?? '–'}</span></div>`;
+      if (v.phase === 'lobby') top = `<div class="status">Ihr seid dabei als Team ${esc(m.colorName)}. Gleich geht es los!</div>`;
+      else if (v.phase === 'hunt' && v.q) {
+        const s = secsLeft(v);
+        if (v.answer === null) {
+          top = `<div class="qcard"><div class="row"><span class="mut" style="color:#bbb">${esc(v.q.topic)}</span><span class="timer" id="timer" style="margin-left:auto">${s} s</span></div><div class="bar2"><i id="tbar" style="width:${s / 60 * 100}%"></i></div><div class="qt">${esc(v.q.text)}</div><div class="answers">${v.q.answers.map((a, i) => `<button data-a="${i}">${esc(a)}</button>`).join('')}</div></div>`;
+        } else if (v.correct === false) {
+          top = `<div class="qcard"><div class="qt">${esc(v.q.text)}</div><div class="answers">${v.q.answers.map((a, i) => `<button disabled class="${i === v.right ? 'right' : i === v.answer ? 'wrong' : ''}">${esc(a)}</button>`).join('')}</div><div>Leider falsch, diese Runde zieht ihr nicht.${v.expl ? ' ' + esc(v.expl) : ''}</div></div>`;
+        } else if (v.canMove) {
+          top = `<div class="qcard"><div class="row"><div class="qt">Richtig! Tippt auf ein markiertes Feld.</div><span class="timer" id="timer" style="margin-left:auto">${s} s</span></div><div class="bar2"><i id="tbar" style="width:${s / 60 * 100}%"></i></div>${tickets}<div class="row"><button id="skip">Diesmal nicht ziehen</button></div></div>`;
+        } else if (v.canDoppel) {
+          top = `<div class="qcard"><div class="qt">Gezogen! Wollt ihr euren Doppelzug einsetzen?</div><div class="row"><button class="main" id="dop">Doppelzug einsetzen</button><span class="timer" id="timer">${s} s</span></div></div>`;
+        } else top = `<div class="status">Fertig für diese Runde. Warten auf die anderen Teams …</div>`;
+      } else if (v.phase === 'wichtrup') top = `<div class="status">Wichtrup ist am Zug und versteckt sich …</div>`;
+      else if (v.phase === 'end') top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Die Fänger gewinnen!' : 'Wichtrup gewinnt!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
+      app.innerHTML = header(v, 'Team ' + esc(m.name)) + `<div class="pad">${top}<div id="padmap"></div><div class="row"><span class="mut">Zuletzt gesehen: ${v.lastSeen ? 'Feld ' + v.lastSeen.pos : '–'}</span><span class="mut" id="conn"></span></div></div>`;
+      ensureMap();
+      const w = v.phase === 'end' && v.path ? {pos: v.path[v.path.length - 1].pos, label: 'Wichtrup'} : v.lastSeen && v.phase !== 'lobby' ? {pos: v.lastSeen.pos, ghost: true, label: v.lastSeen.move ? 'Zug ' + v.lastSeen.move : 'Start'} : null;
+      figuresFor(v, w);
+      mapApi.path(v.phase === 'end' ? v.path : null);
+      if (v.canMove && v.reach) {
+        const by = targetsFrom(v.reach);
+        mapApi.targets([...by.keys()], to => chooser(to, by.get(to), (type, id) => { net.send({t: 'move', type, to: id}); }), '#0bd16a');
+      } else mapApi.targets(v.phase === 'hunt' || v.phase === 'wichtrup' ? [m.pos] : [], null, m.color);
+      document.querySelectorAll('[data-a]').forEach(b => { b.onclick = () => { document.querySelectorAll('[data-a]').forEach(x => { x.disabled = true; }); net.send({t: 'answer', idx: +b.dataset.a}); }; });
+      const sk = $('#skip'); if (sk) sk.onclick = () => net.send({t: 'skip'});
+      const dp = $('#dop'); if (dp) dp.onclick = () => net.send({t: 'doppel'});
+    }
+
+    function renderW(v) {
+      const w = v.w;
+      if (!w) { app.innerHTML = banner('<b>Wichtrup</b>') + `<div class="pad"><div class="status">${esc(error || 'Verbunden. Warte auf den Spielstart …')}</div></div>`; return; }
+      let top = '';
+      const tickets = `<div class="tickets">${chip('taxi')} ${chip('bus')} ×${w.tickets.bus ?? '–'} ${chip('ubahn')} ×${w.tickets.ubahn ?? '–'} ${chip('boot')} ×${w.tickets.boot ?? '–'} <span class="chip next">Tarnung ×${w.tickets.tarnung ?? '–'}</span></div>`;
+      if (v.phase === 'lobby') top = `<div class="status">Du bist Wichtrup. Warte auf den Spielstart am TFT.</div>`;
+      else if (v.phase === 'hunt') top = `<div class="status">Die Fänger sind dran (<span id="timer">${secsLeft(v)} s</span>). Du stehst auf Feld ${w.pos}.</div>${tickets}`;
+      else if (v.phase === 'wichtrup') {
+        const tarnOk = w.tickets.tarnung > 0 && !w.tarnNext;
+        top = `<div class="qcard"><div class="qt">Dein Zug! Tippe auf ein markiertes Feld.</div>${tickets}<p style="margin:0">Nächste Sichtung nach Zug ${v.nextReveal}.${w.tarnNext ? ' Deine Tarnung ist aktiv.' : ''}</p>${tarnOk ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="tarn" style="width:24px;height:24px"> Tarnung einsetzen (nächste Sichtung zeigt dich nicht)</label>' : ''}</div>`;
+      } else top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Erwischt!' : 'Du hast gewonnen!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
+      app.innerHTML = header(v, 'Du bist Wichtrup') + `<div class="pad">${top}<div id="padmap"></div><p class="mut" id="conn"></p></div>`;
+      ensureMap();
+      figuresFor(v, {pos: w.pos, label: 'Du'});
+      mapApi.path(v.phase === 'end' ? w.history : null);
+      if (v.phase === 'wichtrup' && v.reach) {
+        const by = targetsFrom(v.reach);
+        mapApi.targets([...by.keys()], to => chooser(to, by.get(to), (type, id) => { const t = $('#tarn'); net.send({t: 'wmove', type, to: id, tarn: !!(t && t.checked)}); }), '#d61fd0');
+      } else mapApi.targets([], null);
+    }
+
+    render();
+  }
+
+  // ---------------- Start ----------------
+  if (params.get('host')) hostView();
+  else if (params.get('join')) padView(params.get('join').toLowerCase().replace(/[^a-z0-9]/g, ''), params.get('role') === 'wichtrup' ? 'wichtrup' : 'team');
+  else home();
+})();
