@@ -16,7 +16,7 @@
   });
   const store = mk(() => localStorage);
   const padStore = LOCAL ? mk(() => sessionStorage) : store;
-  const ICON = {taxi: 'Taxi', bus: 'Bus', ubahn: 'U-Bahn', boot: 'Boot'};
+  const ICON = {taxi: 'Taxi', bus: 'Bus', ubahn: 'U-Bahn', boot: 'Boot', geheim: '? geheim'};
   const chip = (t, extra = '') => `<span class="chip ${t} ${extra}">${ICON[t] || esc(t)}</span>`;
   const banner = right => `<div class="banner"><svg class="glass" viewBox="0 0 64 64" aria-hidden="true"><circle cx="26" cy="26" r="18" fill="none" stroke="#000" stroke-width="7"/><line x1="40" y1="40" x2="58" y2="58" stroke="#000" stroke-width="9" stroke-linecap="round"/></svg><h1 class="logo">Wo ist Wichtrup</h1><div class="tag">${right || ''}</div></div>`;
   const baseUrl = () => location.origin + location.pathname;
@@ -42,6 +42,7 @@
     const pin = (saved && saved.pin) || String(1000 + Math.floor(Math.random() * 9000));
     const game = new Game(B, window.QUESTIONS);
     if (saved && saved.game) Object.assign(game, saved.game, {used: new Set(saved.game.used || [])});
+    game.settings = Object.assign(JSON.parse(JSON.stringify(window.WG.DEFAULTS)), game.settings);
     let showWQr = false, flash = null, lastSeenKey = game.lastSeen ? game.lastSeen.move : -1, lastPhase = game.phase, mapApi = null, mapPhase = null;
 
     const save = () => {
@@ -76,7 +77,7 @@
       else if (m.t === 'move') game.moveTeam(cid, m.type, +m.to);
       else if (m.t === 'doppel') game.useDoppel(cid);
       else if (m.t === 'skip') game.skipMove(cid);
-      else if (m.t === 'wmove' && game.w && game.w.id === cid) game.moveWichtrup(m.type, +m.to, !!m.tarn);
+      else if (m.t === 'wmove' && game.w && game.w.id === cid) game.moveWichtrup(m.type, +m.to, !!m.tarn, !!m.geheim);
       update();
     }
     function sendAll() {
@@ -98,7 +99,7 @@
         ${sl('bus-f', 'Bus je Team', s.bus.f, 0, 10)}${sl('bus-w', 'Bus für Wichtrup', s.bus.w, 0, 10)}
         ${sl('ubahn-f', 'U-Bahn je Team', s.ubahn.f, 0, 10)}${sl('ubahn-w', 'U-Bahn für Wichtrup', s.ubahn.w, 0, 10)}
         ${sl('boot-f', 'Boot je Team', s.boot.f, 0, 10)}${sl('boot-w', 'Boot für Wichtrup', s.boot.w, 0, 10)}
-        ${sl('doppel', 'Doppelzug je Team', s.doppel, 0, 5)}${sl('tarnung', 'Tarnung für Wichtrup', s.tarnung, 0, 5)}
+        ${sl('doppel', 'Doppelzug je Team', s.doppel, 0, 5)}${sl('tarnung', 'Tarnung für Wichtrup', s.tarnung, 0, 5)}${sl('geheim', 'Geheimfahrt für Wichtrup', s.geheim, 0, 5)}
         <p class="mut">Taxi ist immer unbegrenzt. Aufdeckung: zu Beginn und nach jedem 5. Zug. Zeit für Antwort und Zug: 60 s.</p></div></div>`;
     }
     function bindSettings() {
@@ -374,12 +375,12 @@
       const w = v.w;
       if (!w) { app.innerHTML = banner('<b>Wichtrup</b>') + `<div class="pad"><div class="status">${esc(error || 'Verbunden. Warte auf den Spielstart …')}</div></div>`; return; }
       let top = '';
-      const tickets = `<div class="tickets">${chip('taxi')} ${chip('bus')} ×${w.tickets.bus ?? '–'} ${chip('ubahn')} ×${w.tickets.ubahn ?? '–'} ${chip('boot')} ×${w.tickets.boot ?? '–'} <span class="chip next">Tarnung ×${w.tickets.tarnung ?? '–'}</span></div>`;
+      const tickets = `<div class="tickets">${chip('taxi')} ${chip('bus')} ×${w.tickets.bus ?? '–'} ${chip('ubahn')} ×${w.tickets.ubahn ?? '–'} ${chip('boot')} ×${w.tickets.boot ?? '–'} <span class="chip next">Tarnung ×${w.tickets.tarnung ?? '–'}</span> <span class="chip next">Geheimfahrt ×${w.tickets.geheim ?? '–'}</span></div>`;
       if (v.phase === 'lobby') top = `<div class="status">Du bist Wichtrup. Warte auf den Spielstart am TFT.</div>`;
       else if (v.phase === 'hunt') top = `<div class="status">Die Fänger sind dran (<span id="timer">${secsLeft(v)} s</span>). Du stehst auf Feld ${w.pos}.</div>${tickets}`;
       else if (v.phase === 'wichtrup') {
         const tarnOk = w.tickets.tarnung > 0 && !w.tarnNext;
-        top = `<div class="qcard"><div class="qt">Dein Zug! Tippe auf ein markiertes Feld.</div>${tickets}<p style="margin:0">Nächste Sichtung nach Zug ${v.nextReveal}.${w.tarnNext ? ' Deine Tarnung ist aktiv.' : ''}</p>${tarnOk ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="tarn" style="width:24px;height:24px"> Tarnung einsetzen (nächste Sichtung zeigt dich nicht)</label>' : ''}</div>`;
+        top = `<div class="qcard"><div class="qt">Dein Zug! Tippe auf ein markiertes Feld.</div>${tickets}<p style="margin:0">Nächste Sichtung nach Zug ${v.nextReveal}.${w.tarnNext ? ' Deine Tarnung ist aktiv.' : ''}</p>${tarnOk ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="tarn" style="width:24px;height:24px"> Tarnung einsetzen (nächste Sichtung zeigt dich nicht)</label>' : ''}${w.tickets.geheim > 0 ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="geheim" style="width:24px;height:24px"> Geheimfahrt (die Fänger sehen nicht, womit du fährst)</label>' : ''}</div>`;
       } else top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Erwischt!' : 'Du hast gewonnen!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
       app.innerHTML = header(v, 'Du bist Wichtrup') + `<div class="pad">${top}<div id="padmap"></div><p class="mut" id="conn"></p></div>`;
       ensureMap();
@@ -387,7 +388,7 @@
       mapApi.path(v.phase === 'end' ? w.history : null);
       if (v.phase === 'wichtrup' && v.reach) {
         const by = targetsFrom(v.reach);
-        mapApi.targets([...by.keys()], to => chooser(to, by.get(to), (type, id) => { const t = $('#tarn'); net.send({t: 'wmove', type, to: id, tarn: !!(t && t.checked)}); }), '#d61fd0');
+        mapApi.targets([...by.keys()], to => chooser(to, by.get(to), (type, id) => { const t = $('#tarn'), gh = $('#geheim'); net.send({t: 'wmove', type, to: id, tarn: !!(t && t.checked), geheim: !!(gh && gh.checked)}); }), '#d61fd0');
       } else mapApi.targets([], null);
     }
 
