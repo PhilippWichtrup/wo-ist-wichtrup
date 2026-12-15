@@ -65,7 +65,7 @@
         if (m.role === 'wichtrup') {
           if (String(m.pin) !== pin) { net.send(cid, {t: 'error', msg: 'Falsche PIN für Wichtrup.'}); return; }
           if (game.w && game.w.id && game.w.id !== cid && game.w.connected) { net.send(cid, {t: 'error', msg: 'Wichtrup ist schon verbunden.'}); return; }
-          game.setWichtrup(cid);
+          game.setWichtrup(cid); showWQr = false;
         } else {
           const t = game.addTeam(cid, m.name);
           if (!t) { net.send(cid, {t: 'error', msg: game.phase === 'lobby' ? 'Das Spiel ist voll (12 Teams).' : 'Das Spiel läuft schon.'}); return; }
@@ -169,6 +169,22 @@
       };
     }
 
+    // ---------- Musik ----------
+    let musicOn = store.get('ww-music') !== false;
+    const mBtn = document.createElement('button'); mBtn.id = 'mus'; mBtn.className = 'musbtn'; document.body.appendChild(mBtn);
+    function musicSync() {
+      const want = musicOn && game.phase !== 'end';
+      if (want && !WMusic.playing && musicArmed) WMusic.play();
+      if (!want && WMusic.playing) WMusic.stop();
+      WMusic.setTense(game.phase === 'hunt' && game.deadline - Date.now() < 10000);
+      mBtn.textContent = musicOn ? '♪ Musik aus' : '♪ Musik an';
+      mBtn.classList.toggle('off', !musicOn);
+    }
+    // Browser spielen Ton erst nach dem ersten Klick ab
+    let musicArmed = false;
+    document.addEventListener('pointerdown', () => { if (!musicArmed) { musicArmed = true; setTimeout(musicSync, 0); } }, true);
+    mBtn.onclick = () => { musicArmed = true; musicOn = !musicOn; store.set('ww-music', musicOn); musicSync(); };
+
     function render() {
       const v = game.viewForHost();
       if (lastSeenKey !== (game.lastSeen ? game.lastSeen.move : -1)) {
@@ -182,11 +198,11 @@
       if (game.phase === 'lobby') {
         side = `<div class="card"><h3>Beitreten</h3><div class="row" style="margin-top:8px;align-items:flex-start"><div class="qr">${qrSvg(joinUrl)}</div><div><p class="mut">Spielcode</p><div class="code">${esc(code)}</div>${status}</div></div></div>
           <div class="card"><h3>Teams (${game.teams.length}/12)</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<button class="st" data-kick="${esc(t.id)}" style="min-height:32px;padding:2px 8px">entfernen</button></div>`).join('') || '<p class="mut">Noch niemand da.</p>'}</div></div>
-          <div class="card"><h3>Wichtrup</h3><p class="mut" style="margin:4px 0 8px">${game.w && game.w.connected ? 'Wichtrup-iPad ist verbunden.' : 'Noch nicht verbunden. QR nur für dich, nicht für die Klasse!'}</p>
-          <button id="wqr">${showWQr ? 'QR verbergen' : 'Wichtrup-QR zeigen'}</button>${showWQr ? `<div class="qr" style="margin-top:8px">${qrSvg(wUrl)}</div><p class="mut">PIN ${esc(pin)}</p>` : ''}</div>
+          <div class="card"><h3>Wichtrup</h3><p class="mut" style="margin:4px 0 8px">${game.w && game.w.connected ? 'Wichtrup-iPad ist verbunden.' : '<b style="color:var(--red)">Noch nicht verbunden.</b> Wichtrup-QR mit deinem iPad scannen (nicht den Klassen-QR) oder auf dem iPad „Ich bin Wichtrup“ wählen und die PIN eingeben.'}</p>
+          <button id="wqr">${showWQr ? 'QR verbergen' : 'Wichtrup-QR zeigen'}</button>${showWQr ? `<div class="qr" style="margin-top:8px">${qrSvg(wUrl)}</div><p style="font-weight:800;font-size:22px;margin:6px 0 0">PIN ${esc(pin)}</p>` : ''}</div>
           <div class="card"><h3>Fragen</h3><p class="mut" style="margin:4px 0 8px">${game.useCustom && game.custom.length ? `<b>${game.custom.length} eigene Fragen</b> sind aktiv.` : `Mitgelieferte Fragen für Klasse ${game.settings.grade} sind aktiv.`} Jedes Team bekommt die Fragen in einer eigenen zufälligen Reihenfolge, in einer Runde hat nie ein Team dieselbe Frage wie ein anderes.</p><div class="row"><button class="main" id="qopen">Fragen mit Claude erstellen</button>${game.custom.length ? `<button id="qtoggle">${game.useCustom ? 'Mitgelieferte Fragen nehmen' : 'Eigene Fragen nehmen'}</button>` : ''}</div></div>
           ${settingsHtml()}
-          <button class="go" id="start" ${game.teams.length ? '' : 'disabled'}>Spiel starten</button>`;
+          <button class="go" id="start" ${game.teams.length && game.w && game.w.connected ? '' : 'disabled'}>Spiel starten</button>${game.w && game.w.connected ? '' : '<p class="mut">Zum Starten muss das Wichtrup-iPad verbunden sein.</p>'}`;
       } else {
         const nextReveal = Math.ceil((game.move + 1) / game.settings.revealEvery) * game.settings.revealEvery;
         const head = game.phase === 'hunt' ? `<div class="phase"><div class="row"><div><h3>Runde ${game.round}: Fänger sind dran</h3><p style="margin:4px 0 0">Frage beantworten und ziehen</p></div><div class="big" id="cd" style="margin-left:auto">${secsLeft(Object.assign({}, v, {now: Date.now()}))}</div></div></div>`
@@ -207,6 +223,7 @@
         (flash && flash.until > Date.now() ? `<div class="flash">${esc(flash.text)}<small>${esc(flash.sub)}</small></div>` : '');
       drawMap();
       bind();
+      musicSync();
     }
     function drawMap() {
       const box = $('#mapbox');
@@ -235,6 +252,7 @@
       if (game.phase === 'lobby') bindSettings();
     }
     function tickRender() {
+      musicSync();
       const cd = $('#cd');
       if (cd) cd.textContent = Math.max(0, Math.ceil((game.deadline - Date.now()) / 1000));
       if (flash && flash.until < Date.now()) { flash = null; const f = document.querySelector('.flash'); if (f) f.remove(); }
@@ -273,9 +291,12 @@
     }, 1000);
 
     function nameScreen() {
-      app.innerHTML = banner('<b>Mitspielen</b>Spielcode ' + esc(code)) + `<div class="pad"><div class="card"><h2>Wie heißt euer Team?</h2><p class="mut">Die Farbe eurer Figur bekommt ihr automatisch.</p><div class="row" style="margin-top:10px"><input type="text" id="nm" maxlength="24" placeholder="Teamname"><button class="go" id="ok">Los</button></div></div></div>`;
+      app.innerHTML = banner('<b>Mitspielen</b>Spielcode ' + esc(code)) + `<div class="pad"><div class="card"><h2>Wie heißt euer Team?</h2><p class="mut">Ihr seid Fänger. Die Farbe eurer Figur bekommt ihr automatisch.</p><div class="row" style="margin-top:10px"><input type="text" id="nm" maxlength="24" placeholder="Teamname"><button class="go" id="ok">Los</button></div></div>
+        <div class="card"><h3>Lehrkraft?</h3><p class="mut">Wichtrup meldet sich nicht als Team an, sondern mit der PIN, die am TFT unter „Wichtrup“ steht.</p><div class="row" style="margin-top:10px"><input type="text" id="wpin" inputmode="numeric" maxlength="6" placeholder="PIN" style="max-width:140px"><button id="wgo">Ich bin Wichtrup</button></div></div></div>`;
       const go = () => { const n = $('#nm').value.trim(); if (!n) return; me.name = n; padStore.set(key, me); net.send({t: 'hello', cid: me.cid, role, name: n}); render(); };
       $('#ok').onclick = go; $('#nm').onkeydown = e => { if (e.key === 'Enter') go(); };
+      const wgo = () => { const p = $('#wpin').value.trim(); if (!p) return; location.search = '?join=' + encodeURIComponent(code) + '&role=wichtrup&pin=' + encodeURIComponent(p) + (LOCAL ? '&local=1' : ''); };
+      $('#wgo').onclick = wgo; $('#wpin').onkeydown = e => { if (e.key === 'Enter') wgo(); };
     }
 
     function ensureMap() {

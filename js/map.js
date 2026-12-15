@@ -33,6 +33,9 @@
   <path d="M-8 -23 L-13 -11 M8 -23 L13 -11" stroke="#000" stroke-width="5" stroke-linecap="round"/><path d="M-8 -23 L-13 -11 M8 -23 L13 -11" stroke="#c9a063" stroke-width="3" stroke-linecap="round"/>
   <path d="M-8 -25 L-3 -21 L0 -26 L3 -21 L8 -25" fill="#b38a4e" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/>
   <circle cx="0" cy="-32" r="7" fill="#f2c9a0" stroke="#000" stroke-width="1.6"/><path d="M-7.5 -34 H7.5" stroke="#000" stroke-width="1.4"/>
+  <ellipse cx="0" cy="-38.2" rx="12" ry="3" fill="#5a4630" stroke="#000" stroke-width="1.4"/>
+  <path d="M-6.8 -38.5 L-5.8 -46 Q-3 -48.6 0 -46.6 Q3 -48.6 5.8 -46 L6.8 -38.5 Q0 -37.2 -6.8 -38.5 Z" fill="#6b5338" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M-6.6 -40.6 Q0 -39.4 6.6 -40.6 L6.8 -38.6 Q0 -37.4 -6.8 -38.6 Z" fill="#1d1d1d"/>
   <rect x="-7" y="-35.5" width="6" height="4" rx="1.6" fill="#111"/><rect x="1" y="-35.5" width="6" height="4" rx="1.6" fill="#111"/>
   <rect x="-5.8" y="-35" width="2" height="1.2" fill="#fff" opacity=".7"/><rect x="2.2" y="-35" width="2" height="1.2" fill="#fff" opacity=".7"/>
   <path d="M-2.5 -28.5 Q0 -27.5 2.5 -28.5" fill="none" stroke="#000" stroke-width="1.1" stroke-linecap="round"/></g>`;
