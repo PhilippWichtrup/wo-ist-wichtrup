@@ -47,6 +47,8 @@
       this.winner = null;       // 'faenger' | 'wichtrup'
       this.winText = '';
       this.used = new Set();    // benutzte Fragen-IDs
+      this.custom = [];         // eingefügte eigene Fragen (z. B. von Claude erzeugt)
+      this.useCustom = false;   // true: nur eigene Fragen verwenden
       this.paused = false;
     }
 
@@ -86,7 +88,7 @@
       const s = this.settings;
       if (!this.w) this.w = {id: null, pos: null, tickets: {}, history: [], connected: false, tarnNext: false};
       const st = this.startField();
-      this.teams.forEach(t => { t.pos = st; t.tickets = {bus: s.bus.f, ubahn: s.ubahn.f, boot: s.boot.f, doppel: s.doppel}; });
+      this.teams.forEach(t => { t.queue = null; t.pos = st; t.tickets = {bus: s.bus.f, ubahn: s.ubahn.f, boot: s.boot.f, doppel: s.doppel}; });
       const starts = this.wichtrupStarts();
       this.w.pos = starts[Math.floor(this.rnd() * starts.length)];
       this.w.tickets = {bus: s.bus.w, ubahn: s.ubahn.w, boot: s.boot.w, tarnung: s.tarnung};
@@ -98,24 +100,51 @@
       return true;
     }
 
-    pickQuestion() {
+    questionPool() {
+      if (this.useCustom && this.custom.length) return this.custom;
       const g = this.settings.grade;
-      let pool = this.questions.filter(q => q.min <= g && q.max >= g - 2);
-      if (!pool.length) pool = this.questions;
-      let fresh = pool.filter(q => !this.used.has(q.id));
-      if (!fresh.length) { pool.forEach(q => this.used.delete(q.id)); fresh = pool.slice(); }
-      const q = fresh[Math.floor(this.rnd() * fresh.length)];
+      const pool = this.questions.filter(q => q.min <= g && q.max >= g - 2);
+      return pool.length ? pool : this.questions;
+    }
+
+    // Eigene Fragen setzen. Erwartet [{q, a:[richtig, falsch…], topic?, e?}]
+    setCustom(list) {
+      if (this.phase !== 'lobby') return false;
+      this.custom = (list || []).map((q, i) => ({id: 'u' + (i + 1), min: 7, max: 13, topic: q.topic || 'Eigene Frage', q: q.q, a: q.a, e: q.e || ''}));
+      this.useCustom = this.custom.length > 0;
+      return true;
+    }
+
+    // Jedes Team arbeitet seinen eigenen, zufällig gemischten Stapel ab.
+    // In einer Runde bekommen zwei Teams nie dieselbe Frage (solange genug Fragen da sind).
+    pickQuestion(team, taken = new Set()) {
+      const pool = this.questionPool();
+      const byId = new Map(pool.map(q => [q.id, q]));
+      if (!team) team = {};
+      if (!Array.isArray(team.queue) || team.queueSrc !== this.poolKey()) { team.queue = []; team.queueSrc = this.poolKey(); }
+      team.queue = team.queue.filter(id => byId.has(id));
+      if (!team.queue.length) team.queue = shuffle(pool.map(q => q.id), this.rnd);
+      let k = team.queue.findIndex(id => !taken.has(id));
+      if (k < 0) {
+        // Stapel enthält nur Fragen, die andere Teams gerade haben: neu mischen
+        const rest = shuffle(pool.map(q => q.id).filter(id => !taken.has(id)), this.rnd);
+        if (rest.length) { team.queue = rest.concat(team.queue); k = 0; } else k = 0;
+      }
+      const id = team.queue.splice(k, 1)[0];
+      const q = byId.get(id);
       this.used.add(q.id);
       // Antworten mischen, richtige Antwort merken
       const order = shuffle([0, 1, 2, 3].slice(0, q.a.length), this.rnd);
       return {id: q.id, topic: q.topic, text: q.q, answers: order.map(i => q.a[i]), correct: order.indexOf(0), expl: q.e || ''};
     }
+    poolKey() { return this.useCustom && this.custom.length ? 'u' + this.custom.length : 'k' + this.settings.grade; }
 
     startHunt() {
       this.round++;
       this.phase = 'hunt';
       this.deadline = this.now() + this.settings.seconds * 1000;
-      this.teams.forEach(t => { t.q = this.pickQuestion(); t.answer = null; t.correct = null; t.moved = false; t.steps = 0; t.doppelUsed = false; });
+      const taken = new Set();
+      this.teams.forEach(t => { t.q = this.pickQuestion(t, taken); taken.add(t.q.id); t.answer = null; t.correct = null; t.moved = false; t.steps = 0; t.doppelUsed = false; });
     }
 
     answer(teamId, idx) {

@@ -46,7 +46,7 @@
 
     const save = () => {
       const g = {};
-      ['settings', 'teams', 'w', 'phase', 'move', 'round', 'deadline', 'lastSeen', 'reveals', 'results', 'log', 'winner', 'winText', 'paused'].forEach(k => { g[k] = game[k]; });
+      ['settings', 'teams', 'w', 'phase', 'move', 'round', 'deadline', 'lastSeen', 'reveals', 'results', 'log', 'winner', 'winText', 'paused', 'custom', 'useCustom'].forEach(k => { g[k] = game[k]; });
       g.used = [...game.used];
       store.set('ww-host', {code, pin, game: g});
     };
@@ -110,6 +110,65 @@
       }));
     }
 
+    // ---------- Eigene Fragen mit Claude ----------
+    function promptText(n, topic) {
+      const g = game.settings.grade;
+      return `Erstelle ${n} Multiple-Choice-Fragen für ein Physik-Quiz in Klasse ${g} an einem Gymnasium in NRW.` +
+        (topic ? ` Thema: ${topic}.` : ' Mische die Themen, die in dieser Klassenstufe im Physikunterricht vorkommen.') +
+        `\n\nRegeln:\n- Jede Frage hat genau eine richtige und drei plausible falsche Antworten.\n- Die Fragen sind kurz (höchstens 2 Sätze), ohne Bilder und in 60 Sekunden lösbar.\n- Die Antworten sind kurz (höchstens 8 Wörter).\n- Keine Frage kommt doppelt vor, die Schwierigkeit ist gemischt.\n- "erklaerung" ist ein kurzer Satz, warum die richtige Antwort stimmt.\n\nAntworte NUR mit einem JSON-Array, ohne weiteren Text, genau in diesem Format:\n[\n  {"thema": "Mechanik", "frage": "…", "richtig": "…", "falsch": ["…", "…", "…"], "erklaerung": "…"}\n]`;
+    }
+    function parseQuestions(txt) {
+      let t = String(txt || '').trim().replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '');
+      const a = t.indexOf('['), b = t.lastIndexOf(']');
+      if (a < 0 || b < a) throw new Error('Keine Liste gefunden. Bitte die komplette Antwort von Claude einfügen (beginnt mit [ und endet mit ]).');
+      let arr;
+      try { arr = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error('Das Format stimmt nicht ganz (' + e.message + '). Bitte Claude bitten, nur das JSON-Array auszugeben.'); }
+      if (!Array.isArray(arr)) throw new Error('Keine Liste gefunden.');
+      const out = [], bad = [], seen = new Set();
+      arr.forEach((x, i) => {
+        const str = v => (typeof v === 'string' ? v.trim() : '');
+        const q = str(x && (x.frage || x.q || x.question));
+        let right = str(x && (x.richtig || x.correct)), wrong = x && (x.falsch || x.wrong);
+        if (!right && x && Array.isArray(x.a)) { right = str(x.a[0]); wrong = x.a.slice(1); }
+        wrong = Array.isArray(wrong) ? wrong.map(str).filter(Boolean).slice(0, 3) : [];
+        if (!q || !right || !wrong.length || seen.has(q)) { bad.push(i + 1); return; }
+        seen.add(q);
+        out.push({q: q.slice(0, 300), a: [right, ...wrong].map(s => s.slice(0, 120)), topic: str(x.thema || x.topic).slice(0, 40), e: str(x.erklaerung || x.e).slice(0, 300)});
+      });
+      return {out, bad};
+    }
+    function openQDialog() {
+      const pref = store.get('ww-qgen') || {n: 30, topic: ''};
+      let d = document.getElementById('qdlg');
+      if (!d) { d = document.createElement('div'); d.id = 'qdlg'; d.className = 'dlg'; document.body.appendChild(d); }
+      d.hidden = false;
+      d.innerHTML = `<div class="dlgbox"><div class="row"><h2 style="margin:0">Fragen mit Claude erstellen</h2><button id="qx" style="margin-left:auto">Schließen</button></div>
+        <p class="mut"><b>1.</b> Anzahl und Thema einstellen. <b>2.</b> Prompt kopieren und bei Claude einfügen. <b>3.</b> Claudes Antwort komplett kopieren und unten einfügen.</p>
+        <label class="sl">Anzahl Fragen<output id="qn-o">${pref.n}</output><input type="range" id="qn" min="10" max="60" step="1" value="${pref.n}"></label>
+        <label style="display:grid;gap:4px;font-weight:700">Thema (optional, sonst gemischt)<input type="text" id="qt" placeholder="z. B. Elektrizitätslehre: Ohmsches Gesetz" value="${esc(pref.topic)}"></label>
+        <p class="mut" style="margin:0">Klassenstufe ${game.settings.grade} (einstellbar bei den Regeln)</p>
+        <textarea id="qp" readonly rows="7"></textarea>
+        <div class="row"><button class="main" id="qc">Prompt kopieren</button><a class="btnlink" href="https://claude.ai/new" target="_blank" rel="noopener">Claude öffnen</a><span class="mut" id="qcs"></span></div>
+        <label style="display:grid;gap:4px;font-weight:700">Antwort von Claude hier einfügen<textarea id="qin" rows="8" placeholder='[ {"thema": "…", "frage": "…", "richtig": "…", "falsch": ["…","…","…"], "erklaerung": "…"} ]'></textarea></label>
+        <div class="row"><button class="go" id="qok">Fragen übernehmen</button><span id="qmsg" style="font-weight:700"></span></div></div>`;
+      const upd = () => { const n = +$('#qn').value, topic = $('#qt').value.trim(); $('#qn-o').textContent = n; $('#qp').value = promptText(n, topic); store.set('ww-qgen', {n, topic}); };
+      upd();
+      $('#qn').oninput = upd; $('#qt').oninput = upd;
+      $('#qx').onclick = () => { d.hidden = true; };
+      $('#qc').onclick = async () => { const t = $('#qp').value; try { await navigator.clipboard.writeText(t); $('#qcs').textContent = 'Kopiert!'; } catch (e) { $('#qp').select(); document.execCommand('copy'); $('#qcs').textContent = 'Kopiert (oder mit Strg+C kopieren).'; } };
+      $('#qok').onclick = () => {
+        const m = $('#qmsg');
+        try {
+          const {out, bad} = parseQuestions($('#qin').value);
+          if (out.length < 3) throw new Error('Es wurden nur ' + out.length + ' brauchbare Fragen gefunden.');
+          game.setCustom(out); update();
+          m.style.color = 'var(--green)';
+          m.textContent = out.length + ' Fragen übernommen.' + (bad.length ? ' Übersprungen (unvollständig oder doppelt): Nr. ' + bad.join(', ') + '.' : '');
+          setTimeout(() => { d.hidden = true; }, bad.length ? 4000 : 1500);
+        } catch (e) { m.style.color = 'var(--red)'; m.textContent = e.message; }
+      };
+    }
+
     function render() {
       const v = game.viewForHost();
       if (lastSeenKey !== (game.lastSeen ? game.lastSeen.move : -1)) {
@@ -125,6 +184,7 @@
           <div class="card"><h3>Teams (${game.teams.length}/12)</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<button class="st" data-kick="${esc(t.id)}" style="min-height:32px;padding:2px 8px">entfernen</button></div>`).join('') || '<p class="mut">Noch niemand da.</p>'}</div></div>
           <div class="card"><h3>Wichtrup</h3><p class="mut" style="margin:4px 0 8px">${game.w && game.w.connected ? 'Wichtrup-iPad ist verbunden.' : 'Noch nicht verbunden. QR nur für dich, nicht für die Klasse!'}</p>
           <button id="wqr">${showWQr ? 'QR verbergen' : 'Wichtrup-QR zeigen'}</button>${showWQr ? `<div class="qr" style="margin-top:8px">${qrSvg(wUrl)}</div><p class="mut">PIN ${esc(pin)}</p>` : ''}</div>
+          <div class="card"><h3>Fragen</h3><p class="mut" style="margin:4px 0 8px">${game.useCustom && game.custom.length ? `<b>${game.custom.length} eigene Fragen</b> sind aktiv.` : `Mitgelieferte Fragen für Klasse ${game.settings.grade} sind aktiv.`} Jedes Team bekommt die Fragen in einer eigenen zufälligen Reihenfolge, in einer Runde hat nie ein Team dieselbe Frage wie ein anderes.</p><div class="row"><button class="main" id="qopen">Fragen mit Claude erstellen</button>${game.custom.length ? `<button id="qtoggle">${game.useCustom ? 'Mitgelieferte Fragen nehmen' : 'Eigene Fragen nehmen'}</button>` : ''}</div></div>
           ${settingsHtml()}
           <button class="go" id="start" ${game.teams.length ? '' : 'disabled'}>Spiel starten</button>`;
       } else {
@@ -166,6 +226,8 @@
       const on = (id, fn) => { const e = $('#' + id); if (e) e.onclick = fn; };
       on('start', () => { if (game.start()) update(); });
       on('wqr', () => { showWQr = !showWQr; render(); });
+      on('qopen', () => openQDialog());
+      on('qtoggle', () => { game.useCustom = !game.useCustom; update(); });
       on('endHunt', () => { game.endHunt(); update(); });
       let armed = 0;
       on('reset', ev => { if (Date.now() - armed > 3000) { armed = Date.now(); ev.target.textContent = 'Wirklich neu starten?'; return; } store.del('ww-host'); location.reload(); });
