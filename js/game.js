@@ -11,7 +11,7 @@
   const DEFAULTS = {
     grade: 9, maxMoves: 20, revealEvery: 5, seconds: 60,
     bus: {f: 3, w: 4}, ubahn: {f: 2, w: 3}, boot: {f: 1, w: 2},
-    tarnung: 1, geheim: 3, doppel: 1
+    tarnung: 1, geheim: 3, doppel: 1, wdoppel: 1
   };
 
   function shuffle(a, rnd) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
@@ -66,6 +66,8 @@
       if ('tarnung' in s) c.tarnung = n(s.tarnung, 0, 5, c.tarnung);
       if ('geheim' in s) c.geheim = n(s.geheim, 0, 5, c.geheim);
       if ('doppel' in s) c.doppel = n(s.doppel, 0, 5, c.doppel);
+      if ('wdoppel' in s) c.wdoppel = n(s.wdoppel, 0, 5, c.wdoppel);
+      if ('revealEvery' in s) c.revealEvery = n(s.revealEvery, 3, 10, c.revealEvery);
     }
 
     addTeam(id, name) {
@@ -82,17 +84,18 @@
     }
     removeTeam(id) { if (this.phase === 'lobby') this.teams = this.teams.filter(t => t.id !== id); }
     setConnected(id, on) { const t = this.teams.find(x => x.id === id); if (t) t.connected = on; if (this.w && this.w.id === id) this.w.connected = on; }
-    setWichtrup(id) { if (!this.w) this.w = {id, pos: null, tickets: {}, history: [], connected: true, tarnNext: false}; else { this.w.id = id; this.w.connected = true; } return this.w; }
+    setWichtrup(id) { if (!this.w) this.w = {id, pos: null, tickets: {}, history: [], connected: true, tarnNext: false, doppelNext: false}; else { this.w.id = id; this.w.connected = true; } return this.w; }
 
     start() {
       if (this.phase !== 'lobby' || !this.teams.length) return false;
       const s = this.settings;
       if (!this.w) this.w = {id: null, pos: null, tickets: {}, history: [], connected: false, tarnNext: false};
+      this.w.doppelNext = false;
       const st = this.startField();
       this.teams.forEach(t => { t.queue = null; t.pos = st; t.tickets = {bus: s.bus.f, ubahn: s.ubahn.f, boot: s.boot.f, doppel: s.doppel}; });
       const starts = this.wichtrupStarts();
       this.w.pos = starts[Math.floor(this.rnd() * starts.length)];
-      this.w.tickets = {bus: s.bus.w, ubahn: s.ubahn.w, boot: s.boot.w, tarnung: s.tarnung, geheim: s.geheim ?? 3};
+      this.w.tickets = {bus: s.bus.w, ubahn: s.ubahn.w, boot: s.boot.w, tarnung: s.tarnung, geheim: s.geheim ?? 3, doppel: s.wdoppel ?? 1};
       this.w.history = [{move: 0, type: 'start', pos: this.w.pos, hidden: false}];
       this.move = 0; this.round = 0; this.log = []; this.results = [];
       this.lastSeen = {pos: this.w.pos, move: 0};
@@ -216,7 +219,8 @@
       this.phase = 'wichtrup';
     }
 
-    moveWichtrup(type, to, tarnung, geheim) {
+    // doppel: Wichtrup setzt einen Doppelzug ein und darf danach sofort noch einmal ziehen (zählt als zwei Züge)
+    moveWichtrup(type, to, tarnung, geheim, doppel) {
       if (this.phase !== 'wichtrup') return false;
       const r = this.wichtrupReachable();
       if (!r[type] || !r[type].includes(to)) return false;
@@ -224,6 +228,10 @@
       if (tarnung && this.w.tickets.tarnung > 0) { this.w.tickets.tarnung--; this.w.tarnNext = true; }
       const secret = !!geheim && this.w.tickets.geheim > 0;
       if (secret) this.w.tickets.geheim--;
+      const second = !!this.w.doppelNext;
+      this.w.doppelNext = false;
+      const dop = !second && !!doppel && this.w.tickets.doppel > 0;
+      if (dop) this.w.tickets.doppel--;
       this.move++;
       this.w.pos = to;
       const revealNow = this.move % this.settings.revealEvery === 0;
@@ -233,8 +241,12 @@
         else { this.lastSeen = {pos: to, move: this.move}; this.reveals.push({pos: to, move: this.move}); }
       }
       this.w.history.push({move: this.move, type, pos: to, hidden, secret});
-      this.log.push({move: this.move, type: secret ? 'geheim' : type, reveal: revealNow && !hidden, tarn: revealNow && hidden});
+      this.log.push({move: this.move, type: secret ? 'geheim' : type, reveal: revealNow && !hidden, tarn: revealNow && hidden, doppel: dop || second});
       if (this.move >= this.settings.maxMoves) { this.finish('wichtrup', 'Wichtrup war ' + this.move + ' Züge lang unauffindbar'); return true; }
+      if (dop) {
+        const r2 = this.wichtrupReachable();
+        if (TRANSPORT.some(k => r2[k].length)) { this.w.doppelNext = true; return true; }
+      }
       this.startHunt();
       return true;
     }
@@ -277,7 +289,7 @@
     viewForWichtrup() {
       const v = this.common();
       if (!this.w) return v;
-      v.w = {pos: this.w.pos, tickets: this.w.tickets, tarnNext: this.w.tarnNext, history: this.w.history};
+      v.w = {pos: this.w.pos, tickets: this.w.tickets, tarnNext: this.w.tarnNext, doppelNext: !!this.w.doppelNext, history: this.w.history};
       if (this.phase === 'wichtrup') v.reach = this.wichtrupReachable();
       v.nextReveal = Math.ceil((this.move + 1) / this.settings.revealEvery) * this.settings.revealEvery;
       return v;
