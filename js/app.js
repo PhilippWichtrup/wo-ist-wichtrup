@@ -153,6 +153,7 @@
         <textarea id="qp" readonly rows="7"></textarea>
         <div class="row"><button class="main" id="qc">Prompt kopieren</button><a class="btnlink" href="https://claude.ai/new" target="_blank" rel="noopener">Claude öffnen</a><span class="mut" id="qcs"></span></div>
         <label style="display:grid;gap:4px;font-weight:700">Antwort von Claude hier einfügen<textarea id="qin" rows="8" placeholder='[ {"thema": "…", "frage": "…", "richtig": "…", "falsch": ["…","…","…"], "erklaerung": "…"} ]'></textarea></label>
+        <label style="display:grid;gap:4px;font-weight:700">Auch in der Bibliothek speichern als (optional)<input type="text" id="qsave" maxlength="60" placeholder="z. B. 8b Optik"></label>
         <div class="row"><button class="go" id="qok">Fragen übernehmen</button><span id="qmsg" style="font-weight:700"></span></div></div>`;
       const upd = () => { const n = +$('#qn').value, topic = $('#qt').value.trim(); $('#qn-o').textContent = n; $('#qp').value = promptText(n, topic); store.set('ww-qgen', {n, topic}); };
       upd();
@@ -164,12 +165,120 @@
         try {
           const {out, bad} = parseQuestions($('#qin').value);
           if (out.length < 3) throw new Error('Es wurden nur ' + out.length + ' brauchbare Fragen gefunden.');
-          game.setCustom(out); update();
+          game.setCustom(out);
+          const sname = $('#qsave').value.trim();
+          if (sname) libSaveCurrent(sname, true);
+          update();
           m.style.color = 'var(--green)';
-          m.textContent = out.length + ' Fragen übernommen.' + (bad.length ? ' Übersprungen (unvollständig oder doppelt): Nr. ' + bad.join(', ') + '.' : '');
+          m.textContent = out.length + ' Fragen übernommen' + (sname ? ' und als „' + sname + '“ in der Bibliothek gespeichert.' : '.') + (bad.length ? ' Übersprungen (unvollständig oder doppelt): Nr. ' + bad.join(', ') + '.' : '');
           setTimeout(() => { d.hidden = true; }, bad.length ? 4000 : 1500);
         } catch (e) { m.style.color = 'var(--red)'; m.textContent = e.message; }
       };
+    }
+
+    // ---------- Rätsel-Bibliothek ----------
+    // Gespeicherte Rätsel (Fragen + Regeln) liegen im Browser des TFT-Computers (localStorage)
+    // und lassen sich als Datei exportieren, um sie auf einen anderen Computer mitzunehmen.
+    const LIB = 'ww-lib';
+    const libAll = () => { const l = store.get(LIB); return Array.isArray(l) ? l : []; };
+    const libPut = list => store.set(LIB, list);
+    const fmtDate = iso => { try { return new Date(iso).toLocaleDateString('de-DE', {day: '2-digit', month: '2-digit', year: 'numeric'}); } catch (e) { return ''; } };
+    const plainQ = list => list.map(q => ({q: q.q, a: q.a, topic: q.topic, e: q.e}));
+    function cleanEntry(x) {
+      if (!x || typeof x !== 'object') return null;
+      const name = String(x.name || '').trim().slice(0, 60);
+      if (!name) return null;
+      let qs = null;
+      if (Array.isArray(x.questions)) {
+        qs = x.questions.filter(q => q && typeof q.q === 'string' && Array.isArray(q.a) && q.a.length >= 2)
+          .map(q => ({q: q.q.slice(0, 300), a: q.a.map(s => String(s).slice(0, 120)).slice(0, 4), topic: String(q.topic || '').slice(0, 40), e: String(q.e || '').slice(0, 300)}));
+        if (!qs.length) qs = null;
+      }
+      return {id: String(x.id || WNet.randomId(8)), name, saved: x.saved || new Date().toISOString(), settings: x.settings && typeof x.settings === 'object' ? x.settings : null, questions: qs};
+    }
+    function libSaveCurrent(name, withQuestions) {
+      const list = libAll();
+      const entry = {id: WNet.randomId(8), name: String(name).trim().slice(0, 60), saved: new Date().toISOString(),
+        settings: JSON.parse(JSON.stringify(game.settings)),
+        questions: withQuestions && game.custom.length ? plainQ(game.custom) : null};
+      const i = list.findIndex(x => x.name.toLowerCase() === entry.name.toLowerCase());
+      if (i >= 0) list[i] = entry; else list.unshift(entry);
+      libPut(list);
+      return i >= 0;
+    }
+    function libLoad(entry) {
+      if (game.phase !== 'lobby') return false;
+      if (entry.settings) game.setSettings(entry.settings);
+      if (entry.questions && entry.questions.length) game.setCustom(entry.questions);
+      else game.useCustom = false;
+      update();
+      return true;
+    }
+    function libDesc(x) {
+      const s = x.settings || {};
+      const q = x.questions && x.questions.length ? `${x.questions.length} eigene Fragen` : 'Mitgelieferte Fragen';
+      return `${q} · Klasse ${s.grade ?? '?'} · ${s.maxMoves ?? '?'} Züge · Sichtung alle ${s.revealEvery ?? '?'} · gespeichert ${fmtDate(x.saved)}`;
+    }
+    function openLibDialog(note) {
+      render();
+      let d = document.getElementById('ldlg');
+      if (!d) { d = document.createElement('div'); d.id = 'ldlg'; d.className = 'dlg'; document.body.appendChild(d); }
+      d.hidden = false;
+      const list = libAll();
+      const hasQ = game.useCustom && game.custom.length > 0;
+      const pref = store.get('ww-qgen') || {};
+      const defName = (hasQ && pref.topic ? pref.topic : (hasQ ? 'Eigene Fragen' : 'Standard')) + ' · Kl. ' + game.settings.grade;
+      d.innerHTML = `<div class="dlgbox"><div class="row"><h2 style="margin:0">Rätsel-Bibliothek</h2><button id="lx" style="margin-left:auto">Schließen</button></div>
+        <div class="card" style="display:grid;gap:8px"><h3>Aktuelles Rätsel speichern</h3>
+          <p class="mut" style="margin:0">Gespeichert werden ${hasQ ? `die <b>${game.custom.length} eigenen Fragen</b>` : 'die mitgelieferten Fragen'} und alle Regeln (Klassenstufe, Züge, Tickets, Joker).</p>
+          <div class="row"><input type="text" id="lname" maxlength="60" placeholder="Name, z. B. 8b Optik" value="${esc(defName)}" style="flex:1 1 260px"><button class="go" id="lsave">Speichern</button></div>
+          <span id="lmsg" style="font-weight:700">${note ? esc(note) : ''}</span></div>
+        <h3>Gespeicherte Rätsel (${list.length})</h3>
+        <div class="lib">${list.map(x => `<div class="libitem"><div><b>${esc(x.name)}</b><br><span class="mut">${esc(libDesc(x))}</span></div>
+          <div class="row" style="margin-left:auto;flex-wrap:nowrap"><button class="main" data-lplay="${esc(x.id)}" ${game.phase === 'lobby' ? '' : 'disabled'}>Spielen</button><button class="warn" data-ldel="${esc(x.id)}">Löschen</button></div></div>`).join('') || '<p class="mut">Noch nichts gespeichert. Erstelle Fragen mit Claude, stell die Regeln ein und speichere oben.</p>'}</div>
+        <div class="card" style="display:grid;gap:8px"><h3>Auf einen anderen Computer mitnehmen</h3>
+          <p class="mut" style="margin:0">Die Bibliothek liegt nur in diesem Browser auf diesem Computer. Mit „Exportieren“ lädst du alle Rätsel als Datei herunter, mit „Importieren“ holst du sie woanders wieder herein.</p>
+          <div class="row"><button id="lexp" ${list.length ? '' : 'disabled'}>Exportieren</button><button id="limp">Importieren</button><input type="file" id="lfile" accept=".json,application/json" hidden></div></div></div>`;
+      $('#lx').onclick = () => { d.hidden = true; render(); };
+      $('#lsave').onclick = () => {
+        const name = $('#lname').value.trim();
+        const m = $('#lmsg');
+        if (!name) { m.style.color = 'var(--red)'; m.textContent = 'Bitte einen Namen eingeben.'; return; }
+        const replaced = libSaveCurrent(name, true);
+        openLibDialog(replaced ? `„${name}“ wurde überschrieben.` : `„${name}“ ist gespeichert.`);
+      };
+      d.querySelectorAll('[data-lplay]').forEach(b => { b.onclick = () => {
+        const x = libAll().find(e => e.id === b.dataset.lplay);
+        if (x && libLoad(x)) d.hidden = true;
+      }; });
+      d.querySelectorAll('[data-ldel]').forEach(b => { let armed = 0; b.onclick = () => {
+        if (Date.now() - armed > 3000) { armed = Date.now(); b.textContent = 'Wirklich?'; return; }
+        libPut(libAll().filter(e => e.id !== b.dataset.ldel)); openLibDialog();
+      }; });
+      $('#lexp').onclick = () => {
+        const blob = new Blob([JSON.stringify({app: 'wo-ist-wichtrup', typ: 'raetsel-bibliothek', version: 1, raetsel: libAll()}, null, 1)], {type: 'application/json'});
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+        a.download = 'Wo-ist-Wichtrup-Raetsel-' + new Date().toISOString().slice(0, 10) + '.json';
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      };
+      $('#limp').onclick = () => $('#lfile').click();
+      $('#lfile').onchange = async ev => {
+        const f = ev.target.files && ev.target.files[0]; if (!f) return;
+        let added = 0, replaced = 0;
+        try {
+          const data = JSON.parse(await f.text());
+          const arr = Array.isArray(data) ? data : Array.isArray(data.raetsel) ? data.raetsel : [];
+          const list = libAll();
+          arr.map(cleanEntry).filter(Boolean).forEach(x => {
+            const i = list.findIndex(e => e.name.toLowerCase() === x.name.toLowerCase());
+            if (i >= 0) { list[i] = x; replaced++; } else { list.push(x); added++; }
+          });
+          if (!added && !replaced) throw new Error('leer');
+          libPut(list);
+          openLibDialog(`${added} Rätsel importiert` + (replaced ? `, ${replaced} überschrieben.` : '.'));
+        } catch (e) { const m = $('#lmsg'); m.style.color = 'var(--red)'; m.textContent = 'Die Datei enthält keine Rätsel aus „Wo ist Wichtrup“.'; }
+      };
+      const m = $('#lmsg'); if (note) m.style.color = 'var(--green)';
     }
 
     // ---------- Musik ----------
@@ -203,7 +312,7 @@
           <div class="card"><h3>Teams (${game.teams.length}/12)</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<button class="st" data-kick="${esc(t.id)}" style="min-height:32px;padding:2px 8px">entfernen</button></div>`).join('') || '<p class="mut">Noch niemand da.</p>'}</div></div>
           <div class="card"><h3>Wichtrup</h3><p class="mut" style="margin:4px 0 8px">${game.w && game.w.connected ? 'Wichtrup-iPad ist verbunden.' : '<b style="color:var(--red)">Noch nicht verbunden.</b> Wichtrup-QR mit deinem iPad scannen (nicht den Klassen-QR) oder auf dem iPad „Ich bin Wichtrup“ wählen und die PIN eingeben.'}</p>
           <button id="wqr">${showWQr ? 'QR verbergen' : 'Wichtrup-QR zeigen'}</button>${showWQr ? `<div class="qr" style="margin-top:8px">${qrSvg(wUrl)}</div><p style="font-weight:800;font-size:22px;margin:6px 0 0">PIN ${esc(pin)}</p>` : ''}</div>
-          <div class="card"><h3>Fragen</h3><p class="mut" style="margin:4px 0 8px">${game.useCustom && game.custom.length ? `<b>${game.custom.length} eigene Fragen</b> sind aktiv.` : `Mitgelieferte Fragen für Klasse ${game.settings.grade} sind aktiv.`} Jedes Team bekommt die Fragen in einer eigenen zufälligen Reihenfolge, in einer Runde hat nie ein Team dieselbe Frage wie ein anderes.</p><div class="row"><button class="main" id="qopen">Fragen mit Claude erstellen</button>${game.custom.length ? `<button id="qtoggle">${game.useCustom ? 'Mitgelieferte Fragen nehmen' : 'Eigene Fragen nehmen'}</button>` : ''}</div></div>
+          <div class="card"><h3>Fragen</h3><p class="mut" style="margin:4px 0 8px">${game.useCustom && game.custom.length ? `<b>${game.custom.length} eigene Fragen</b> sind aktiv.` : `Mitgelieferte Fragen für Klasse ${game.settings.grade} sind aktiv.`} Jedes Team bekommt die Fragen in einer eigenen zufälligen Reihenfolge, in einer Runde hat nie ein Team dieselbe Frage wie ein anderes.</p><div class="row"><button class="main" id="qopen">Fragen mit Claude erstellen</button><button id="lopen">Bibliothek (${libAll().length})</button>${game.custom.length ? `<button id="qtoggle">${game.useCustom ? 'Mitgelieferte Fragen nehmen' : 'Eigene Fragen nehmen'}</button>` : ''}</div></div>
           ${settingsHtml()}
           <button class="go" id="start" ${game.teams.length && game.w && game.w.connected ? '' : 'disabled'}>Spiel starten</button>${game.w && game.w.connected ? '' : '<p class="mut">Zum Starten muss das Wichtrup-iPad verbunden sein.</p>'}`;
       } else {
@@ -247,6 +356,7 @@
       on('start', () => { if (game.start()) update(); });
       on('wqr', () => { showWQr = !showWQr; render(); });
       on('qopen', () => openQDialog());
+      on('lopen', () => openLibDialog());
       on('qtoggle', () => { game.useCustom = !game.useCustom; update(); });
       on('endHunt', () => { game.endHunt(); update(); });
       let armed = 0;
