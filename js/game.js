@@ -11,7 +11,7 @@
   const DEFAULTS = {
     grade: 9, maxMoves: 20, revealEvery: 5, seconds: 60,
     bus: {f: 3, w: 4}, ubahn: {f: 2, w: 3}, boot: {f: 1, w: 2},
-    tarnung: 1, geheim: 3, doppel: 1, wdoppel: 1
+    tarnung: 1, geheim: 3, doppel: 1, wdoppel: 1, stehen: 1
   };
 
   function shuffle(a, rnd) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
@@ -67,6 +67,7 @@
       if ('geheim' in s) c.geheim = n(s.geheim, 0, 5, c.geheim);
       if ('doppel' in s) c.doppel = n(s.doppel, 0, 5, c.doppel);
       if ('wdoppel' in s) c.wdoppel = n(s.wdoppel, 0, 5, c.wdoppel);
+      if ('stehen' in s) c.stehen = n(s.stehen, 0, 3, c.stehen);
       if ('revealEvery' in s) c.revealEvery = n(s.revealEvery, 3, 10, c.revealEvery);
     }
 
@@ -95,7 +96,7 @@
       this.teams.forEach(t => { t.queue = null; t.pos = st; t.tickets = {bus: s.bus.f, ubahn: s.ubahn.f, boot: s.boot.f, doppel: s.doppel}; });
       const starts = this.wichtrupStarts();
       this.w.pos = starts[Math.floor(this.rnd() * starts.length)];
-      this.w.tickets = {bus: s.bus.w, ubahn: s.ubahn.w, boot: s.boot.w, tarnung: s.tarnung, geheim: s.geheim ?? 3, doppel: s.wdoppel ?? 1};
+      this.w.tickets = {bus: s.bus.w, ubahn: s.ubahn.w, boot: s.boot.w, tarnung: s.tarnung, geheim: s.geheim ?? 3, doppel: s.wdoppel ?? 1, stehen: s.stehen ?? 1};
       this.w.history = [{move: 0, type: 'start', pos: this.w.pos, hidden: false}];
       this.move = 0; this.round = 0; this.log = []; this.results = [];
       this.lastSeen = {pos: this.w.pos, move: 0};
@@ -215,22 +216,34 @@
       if (this.phase === 'end') return;
       // Kann Wichtrup überhaupt noch ziehen?
       const r = this.wichtrupReachable();
-      if (!TRANSPORT.some(k => r[k].length)) { this.finish('faenger', 'Wichtrup ist eingekesselt und kann nicht mehr ziehen'); return; }
+      if (!TRANSPORT.some(k => r[k].length) && !(this.w.tickets.stehen > 0)) { this.finish('faenger', 'Wichtrup ist eingekesselt und kann nicht mehr ziehen'); return; }
       this.phase = 'wichtrup';
     }
 
     // doppel: Wichtrup setzt einen Doppelzug ein und darf danach sofort noch einmal ziehen (zählt als zwei Züge)
+    // Joker „Stehen bleiben“: Wichtrup bleibt auf seinem Feld, der Zug zählt trotzdem. Alle sehen, dass er den Joker eingesetzt hat.
+    standWichtrup(tarnung) {
+      if (this.phase !== 'wichtrup' || !this.w || !(this.w.tickets.stehen > 0)) return false;
+      return this.moveWichtrup('stehen', this.w.pos, tarnung, false, false);
+    }
+
     moveWichtrup(type, to, tarnung, geheim, doppel) {
       if (this.phase !== 'wichtrup') return false;
-      const r = this.wichtrupReachable();
-      if (!r[type] || !r[type].includes(to)) return false;
-      if (type !== 'taxi') this.w.tickets[type]--;
+      const stand = type === 'stehen';
+      if (stand) {
+        if (!(this.w.tickets.stehen > 0) || to !== this.w.pos) return false;
+        this.w.tickets.stehen--;
+      } else {
+        const r = this.wichtrupReachable();
+        if (!r[type] || !r[type].includes(to)) return false;
+        if (type !== 'taxi') this.w.tickets[type]--;
+      }
       if (tarnung && this.w.tickets.tarnung > 0) { this.w.tickets.tarnung--; this.w.tarnNext = true; }
-      const secret = !!geheim && this.w.tickets.geheim > 0;
+      const secret = !stand && !!geheim && this.w.tickets.geheim > 0;
       if (secret) this.w.tickets.geheim--;
       const second = !!this.w.doppelNext;
       this.w.doppelNext = false;
-      const dop = !second && !!doppel && this.w.tickets.doppel > 0;
+      const dop = !stand && !second && !!doppel && this.w.tickets.doppel > 0;
       if (dop) this.w.tickets.doppel--;
       this.move++;
       this.w.pos = to;
@@ -245,7 +258,7 @@
       if (this.move >= this.settings.maxMoves) { this.finish('wichtrup', 'Wichtrup war ' + this.move + ' Züge lang unauffindbar'); return true; }
       if (dop) {
         const r2 = this.wichtrupReachable();
-        if (TRANSPORT.some(k => r2[k].length)) { this.w.doppelNext = true; return true; }
+        if (TRANSPORT.some(k => r2[k].length) || this.w.tickets.stehen > 0) { this.w.doppelNext = true; return true; }
       }
       this.startHunt();
       return true;
