@@ -27,7 +27,7 @@
 
   // ---------------- Startseite ----------------
   function home() {
-    app.innerHTML = banner('<b>Das Physik-Fangspiel</b>durch Telgte') + `<div class="home">
+    app.innerHTML = banner('<b>Wo ist Wichtrup</b>durch Telgte') + `<div class="home">
       <div class="card"><h2>Spiel leiten</h2><p class="mut">Auf dem Computer am TFT öffnen. Er zeigt die Karte und hostet das Spiel.</p><button class="main" id="h">Neues Spiel am TFT starten</button></div>
       <div class="card"><h2>Mitspielen</h2><p class="mut">QR-Code am TFT scannen oder den Spielcode eingeben.</p><div class="row"><input type="text" id="c" placeholder="Spielcode" autocapitalize="off" style="max-width:220px"><button class="go" id="j">Beitreten</button></div></div>
       <p class="mut">Zum Ausprobieren auf einem Gerät: <a href="?host=1&local=1">Testmodus (alles in Tabs eines Browsers)</a></p></div>`;
