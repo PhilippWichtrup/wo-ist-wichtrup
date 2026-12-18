@@ -27,7 +27,7 @@
 
   // ---------------- Startseite ----------------
   function home() {
-    app.innerHTML = banner('<b>Das Physik-Fangspiel</b>durch Telgte') + `<div class="home">
+    app.innerHTML = banner('<b>Das Rätsel-Fangspiel</b>durch Telgte') + `<div class="home">
       <div class="card"><h2>Spiel leiten</h2><p class="mut">Auf dem Computer am TFT öffnen. Er zeigt die Karte und hostet das Spiel.</p><button class="main" id="h">Neues Spiel am TFT starten</button></div>
       <div class="card"><h2>Mitspielen</h2><p class="mut">QR-Code am TFT scannen oder den Spielcode eingeben.</p><div class="row"><input type="text" id="c" placeholder="Spielcode" autocapitalize="off" style="max-width:220px"><button class="go" id="j">Beitreten</button></div></div>
       <p class="mut">Zum Ausprobieren auf einem Gerät: <a href="?host=1&local=1">Testmodus (alles in Tabs eines Browsers)</a></p></div>`;
@@ -114,11 +114,14 @@
     }
 
     // ---------- Eigene Fragen mit Claude ----------
-    function promptText(n, topic) {
+    function promptText(n, subjects, topic) {
       const g = game.settings.grade;
-      return `Erstelle ${n} Multiple-Choice-Fragen für ein Physik-Quiz in Klasse ${g} an einem Gymnasium in NRW.` +
-        (topic ? ` Thema: ${topic}.` : ' Mische die Themen, die in dieser Klassenstufe im Physikunterricht vorkommen.') +
-        `\n\nRegeln:\n- Jede Frage hat genau eine richtige und drei plausible falsche Antworten.\n- Die Fragen sind kurz (höchstens 2 Sätze), ohne Bilder und in 60 Sekunden lösbar.\n- Die Antworten sind kurz (höchstens 8 Wörter).\n- Keine Frage kommt doppelt vor, die Schwierigkeit ist gemischt.\n- "erklaerung" ist ein kurzer Satz, warum die richtige Antwort stimmt.\n\nAntworte NUR mit einem JSON-Array, ohne weiteren Text, genau in diesem Format:\n[\n  {"thema": "Mechanik", "frage": "…", "richtig": "…", "falsch": ["…", "…", "…"], "erklaerung": "…"}\n]`;
+      const multi = /[,;/+&]| und /.test(subjects);
+      const subj = !subjects ? 'fächerübergreifend' : (multi ? `in den Fächern ${subjects}` : `im Fach ${subjects}`);
+      return `Erstelle ${n} Multiple-Choice-Fragen für ein Quiz in Klasse ${g} an einem Gymnasium in NRW, ${subj}.` +
+        ` Die Inhalte orientieren sich am Kernlehrplan NRW für ${!subjects ? 'die Fächer' : (multi ? 'diese Fächer' : 'dieses Fach')} in dieser Klassenstufe.` +
+        (topic ? ` Thema: ${topic}.` : (multi ? ' Verteile die Fragen ungefähr gleichmäßig auf die Fächer und mische die Themen.' : ' Mische die Themen, die in dieser Klassenstufe laut Kernlehrplan vorkommen.')) +
+        `\n\nRegeln:\n- Jede Frage hat genau eine richtige und drei plausible falsche Antworten.\n- Die Fragen sind kurz (höchstens 2 Sätze), ohne Bilder und in 60 Sekunden lösbar.\n- Die Antworten sind kurz (höchstens 8 Wörter).\n- Keine Frage kommt doppelt vor, die Schwierigkeit ist gemischt.\n- "thema" nennt kurz Fach und Thema (höchstens 40 Zeichen).\n- "erklaerung" ist ein kurzer Satz, warum die richtige Antwort stimmt.\n\nAntworte NUR mit einem JSON-Array, ohne weiteren Text, genau in diesem Format:\n[\n  {"thema": "Biologie: Zellen", "frage": "…", "richtig": "…", "falsch": ["…", "…", "…"], "erklaerung": "…"}\n]`;
     }
     function parseQuestions(txt) {
       let t = String(txt || '').trim().replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '');
@@ -141,23 +144,24 @@
       return {out, bad};
     }
     function openQDialog() {
-      const pref = store.get('ww-qgen') || {n: 30, topic: ''};
+      const pref = Object.assign({n: 30, subjects: '', topic: ''}, store.get('ww-qgen'));
       let d = document.getElementById('qdlg');
       if (!d) { d = document.createElement('div'); d.id = 'qdlg'; d.className = 'dlg'; document.body.appendChild(d); }
       d.hidden = false;
       d.innerHTML = `<div class="dlgbox"><div class="row"><h2 style="margin:0">Fragen mit Claude erstellen</h2><button id="qx" style="margin-left:auto">Schließen</button></div>
-        <p class="mut"><b>1.</b> Anzahl und Thema einstellen. <b>2.</b> Prompt kopieren und bei Claude einfügen. <b>3.</b> Claudes Antwort komplett kopieren und unten einfügen.</p>
+        <p class="mut"><b>1.</b> Anzahl, Fächer und Thema einstellen. <b>2.</b> Prompt kopieren und bei Claude einfügen. <b>3.</b> Claudes Antwort komplett kopieren und unten einfügen.</p>
         <label class="sl">Anzahl Fragen<output id="qn-o">${pref.n}</output><input type="range" id="qn" min="10" max="60" step="1" value="${pref.n}"></label>
-        <label style="display:grid;gap:4px;font-weight:700">Thema (optional, sonst gemischt)<input type="text" id="qt" placeholder="z. B. Elektrizitätslehre: Ohmsches Gesetz" value="${esc(pref.topic)}"></label>
+        <label style="display:grid;gap:4px;font-weight:700">Fächer (eins oder mehrere, leer = fächerübergreifend)<input type="text" id="qf" placeholder="z. B. Physik oder Biologie, Chemie" value="${esc(pref.subjects)}"></label>
+        <label style="display:grid;gap:4px;font-weight:700">Thema (optional, sonst gemischt)<input type="text" id="qt" placeholder="z. B. Ohmsches Gesetz oder Photosynthese" value="${esc(pref.topic)}"></label>
         <p class="mut" style="margin:0">Klassenstufe ${game.settings.grade} (einstellbar bei den Regeln)</p>
         <textarea id="qp" readonly rows="7"></textarea>
         <div class="row"><button class="main" id="qc">Prompt kopieren</button><a class="btnlink" href="https://claude.ai/new" target="_blank" rel="noopener">Claude öffnen</a><span class="mut" id="qcs"></span></div>
         <label style="display:grid;gap:4px;font-weight:700">Antwort von Claude hier einfügen<textarea id="qin" rows="8" placeholder='[ {"thema": "…", "frage": "…", "richtig": "…", "falsch": ["…","…","…"], "erklaerung": "…"} ]'></textarea></label>
-        <label style="display:grid;gap:4px;font-weight:700">Auch in der Bibliothek speichern als (optional)<input type="text" id="qsave" maxlength="60" placeholder="z. B. 8b Optik"></label>
+        <label style="display:grid;gap:4px;font-weight:700">Auch in der Bibliothek speichern als (optional)<input type="text" id="qsave" maxlength="60" placeholder="z. B. 8b Optik oder 9a Bio/Chemie"></label>
         <div class="row"><button class="go" id="qok">Fragen übernehmen</button><span id="qmsg" style="font-weight:700"></span></div></div>`;
-      const upd = () => { const n = +$('#qn').value, topic = $('#qt').value.trim(); $('#qn-o').textContent = n; $('#qp').value = promptText(n, topic); store.set('ww-qgen', {n, topic}); };
+      const upd = () => { const n = +$('#qn').value, subjects = $('#qf').value.trim(), topic = $('#qt').value.trim(); $('#qn-o').textContent = n; $('#qp').value = promptText(n, subjects, topic); store.set('ww-qgen', {n, subjects, topic}); };
       upd();
-      $('#qn').oninput = upd; $('#qt').oninput = upd;
+      $('#qn').oninput = upd; $('#qf').oninput = upd; $('#qt').oninput = upd;
       $('#qx').onclick = () => { d.hidden = true; };
       $('#qc').onclick = async () => { const t = $('#qp').value; try { await navigator.clipboard.writeText(t); $('#qcs').textContent = 'Kopiert!'; } catch (e) { $('#qp').select(); document.execCommand('copy'); $('#qcs').textContent = 'Kopiert (oder mit Strg+C kopieren).'; } };
       $('#qok').onclick = () => {
@@ -227,7 +231,7 @@
       const list = libAll();
       const hasQ = game.useCustom && game.custom.length > 0;
       const pref = store.get('ww-qgen') || {};
-      const defName = (hasQ && pref.topic ? pref.topic : (hasQ ? 'Eigene Fragen' : 'Standard')) + ' · Kl. ' + game.settings.grade;
+      const defName = (hasQ && (pref.topic || pref.subjects) ? (pref.topic || pref.subjects) : (hasQ ? 'Eigene Fragen' : 'Standard')) + ' · Kl. ' + game.settings.grade;
       d.innerHTML = `<div class="dlgbox"><div class="row"><h2 style="margin:0">Rätsel-Bibliothek</h2><button id="lx" style="margin-left:auto">Schließen</button></div>
         <div class="card" style="display:grid;gap:8px"><h3>Aktuelles Rätsel speichern</h3>
           <p class="mut" style="margin:0">Gespeichert werden ${hasQ ? `die <b>${game.custom.length} eigenen Fragen</b>` : 'die mitgelieferten Fragen'} und alle Regeln (Klassenstufe, Züge, Tickets, Joker).</p>
