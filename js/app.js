@@ -18,6 +18,7 @@
   const padStore = LOCAL ? mk(() => sessionStorage) : store;
   const ICON = {taxi: 'Taxi', bus: 'Bus', ubahn: 'U-Bahn', boot: 'Boot', geheim: '? geheim'};
   const chip = (t, extra = '') => `<span class="chip ${t} ${extra}">${ICON[t] || esc(t)}</span>`;
+  const winTitle = w => w === 'faenger' ? 'Die Fänger gewinnen!' : w === 'wichtrup' ? 'Wichtrup gewinnt!' : 'Spiel beendet';
   const banner = right => `<div class="banner"><svg class="glass" viewBox="0 0 64 64" aria-hidden="true"><circle cx="26" cy="26" r="18" fill="none" stroke="#000" stroke-width="7"/><line x1="40" y1="40" x2="58" y2="58" stroke="#000" stroke-width="9" stroke-linecap="round"/></svg><h1 class="logo">Wo ist Wichtrup</h1><div class="tag">${right || ''}</div></div>`;
   const baseUrl = () => location.origin + location.pathname;
   const qrSvg = text => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: 6, margin: 2, scalable: true}); } catch (e) { return ''; } };
@@ -43,13 +44,14 @@
     const game = new Game(B, window.QUESTIONS);
     if (saved && saved.game) Object.assign(game, saved.game, {used: new Set(saved.game.used || [])});
     game.settings = Object.assign(JSON.parse(JSON.stringify(window.WG.DEFAULTS)), game.settings);
+    const kicked = new Set((saved && saved.kicked) || []);
     let showWQr = false, flash = null, lastSeenKey = game.lastSeen ? game.lastSeen.move : -1, lastPhase = game.phase, mapApi = null, mapPhase = null;
 
     const save = () => {
       const g = {};
       ['settings', 'teams', 'w', 'phase', 'move', 'round', 'deadline', 'lastSeen', 'reveals', 'results', 'log', 'winner', 'winText', 'paused', 'custom', 'useCustom'].forEach(k => { g[k] = game[k]; });
       g.used = [...game.used];
-      store.set('ww-host', {code, pin, game: g});
+      store.set('ww-host', {code, pin, game: g, kicked: [...kicked]});
     };
     const net = WNet.host(code, LOCAL, {
       message: onMsg,
@@ -68,6 +70,7 @@
           if (game.w && game.w.id && game.w.id !== cid && game.w.connected) { net.send(cid, {t: 'error', msg: 'Wichtrup ist schon verbunden.'}); return; }
           game.setWichtrup(cid); showWQr = false;
         } else {
+          if (kicked.has(cid)) { net.send(cid, {t: 'error', msg: 'Ihr wurdet aus dem Spiel entfernt.'}); return; }
           const t = game.addTeam(cid, m.name);
           if (!t) { net.send(cid, {t: 'error', msg: game.phase === 'lobby' ? 'Das Spiel ist voll (12 Teams).' : 'Das Spiel läuft schon.'}); return; }
         }
@@ -82,6 +85,7 @@
     }
     function sendAll() {
       net.clients().forEach(cid => {
+        if (kicked.has(cid)) return;
         const v = game.w && game.w.id === cid ? game.viewForWichtrup() : game.viewForTeam(cid);
         net.send(cid, {t: 'view', role: game.w && game.w.id === cid ? 'wichtrup' : 'team', v});
       });
@@ -323,15 +327,15 @@
         const nextReveal = Math.ceil((game.move + 1) / game.settings.revealEvery) * game.settings.revealEvery;
         const head = game.phase === 'hunt' ? `<div class="phase"><div class="row"><div><h3>Runde ${game.round}: Fänger sind dran</h3><p style="margin:4px 0 0">Frage beantworten und ziehen</p></div><div class="big" id="cd" style="margin-left:auto">${secsLeft(Object.assign({}, v, {now: Date.now()}))}</div></div></div>`
           : game.phase === 'wichtrup' ? `<div class="phase"><h3>Wichtrup ist am Zug${game.w && game.w.doppelNext ? ' (Doppelzug!)' : ''}</h3><p style="margin:4px 0 0">Er wählt geheim sein nächstes Feld ${game.w && game.w.connected ? '' : '(Wichtrup-iPad nicht verbunden!)'}</p></div>`
-            : `<div class="win"><h2>${game.winner === 'faenger' ? 'Die Fänger gewinnen!' : 'Wichtrup gewinnt!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(game.winText)}</p></div>`;
+            : `<div class="win"><h2>${winTitle(game.winner)}</h2><p style="margin:6px 0 0;font-weight:700">${esc(game.winText)}</p></div>`;
         const teams = `<div class="card"><h3>Teams</h3><div class="teams" style="margin-top:8px">${game.teams.map(t => {
           const st = game.phase === 'hunt' ? (t.answer === null ? 'überlegt …' : t.correct === false ? 'falsch' : t.moved ? 'gezogen' : 'richtig, zieht …') : 'Feld ' + t.pos;
-          return `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<span class="st">${esc(st)} · B${t.tickets.bus} U${t.tickets.ubahn} S${t.tickets.boot}</span></div>`;
+          return `<div class="team ${t.connected ? '' : 'off'}"><i style="background:${t.color}"></i>${esc(t.name)}<span class="st">${esc(st)} · B${t.tickets.bus} U${t.tickets.ubahn} S${t.tickets.boot}</span>${game.phase !== 'end' ? `<button class="st" data-kick="${esc(t.id)}" data-confirm="1" style="min-height:32px;padding:2px 8px">entfernen</button>` : ''}</div>`;
         }).join('')}</div></div>`;
         const log = `<div class="card"><h3>Wichtrups Züge (${game.move}/${game.settings.maxMoves})</h3><div class="log" style="margin-top:8px">${game.log.map(l => chip(l.type, l.reveal ? 'seen' : '')).join('')}${game.phase !== 'end' ? `<span class="chip next">nächste Sichtung nach Zug ${nextReveal}</span>` : ''}</div>
           <p class="mut" style="margin-top:6px">${game.lastSeen ? 'Zuletzt gesehen: Feld ' + game.lastSeen.pos + (game.lastSeen.move ? ' nach Zug ' + game.lastSeen.move : ' (Start)') : ''}${game.log.some(l => l.tarn) ? ' · Wichtrup hat sich getarnt!' : ''}</p></div>`;
         const res = game.results.length && game.phase !== 'hunt' ? `<div class="card"><h3>Fragen der letzten Runde</h3><div class="res" style="margin-top:8px">${game.results.map(r => `<div style="border-color:${r.color}"><b>${esc(r.team)}:</b> ${esc(r.text)}<br>${r.answer === null ? '<span class="no">keine Antwort</span>' : r.ok ? '<span class="ok">richtig</span>' : `<span class="no">falsch</span> (${esc(r.answers[r.answer])})`} · Lösung: ${esc(r.answers[r.correct])}${r.expl ? `<br><span class="mut">${esc(r.expl)}</span>` : ''}</div>`).join('')}</div></div>` : '';
-        const ctl = `<div class="row">${game.phase === 'hunt' ? '<button id="endHunt">Runde jetzt beenden</button>' : ''}<button class="warn" id="reset">Neues Spiel</button>${status}</div>`;
+        const ctl = `<div class="row">${game.phase === 'hunt' ? '<button id="endHunt">Fragezeit jetzt beenden</button>' : ''}${game.phase !== 'end' ? '<button class="warn" id="abort">Spiel sofort beenden</button>' : '<button class="go" id="again">Nochmal mit denselben Teams</button>'}<button class="warn" id="reset">Neues Spiel</button>${status}</div>`;
         side = head + teams + log + res + ctl;
       }
       app.innerHTML = banner(game.phase === 'lobby' ? '<b>Spielcode ' + esc(code) + '</b>Scannt den QR-Code' : `<b>Zug ${game.move} von ${game.settings.maxMoves}</b>Runde ${game.round}`) +
@@ -365,7 +369,12 @@
       on('endHunt', () => { game.endHunt(); update(); });
       let armed = 0;
       on('reset', ev => { if (Date.now() - armed > 3000) { armed = Date.now(); ev.target.textContent = 'Wirklich neu starten?'; return; } store.del('ww-host'); location.reload(); });
-      document.querySelectorAll('[data-kick]').forEach(b => { b.onclick = () => { game.removeTeam(b.dataset.kick); net.send(b.dataset.kick, {t: 'error', msg: 'Ihr wurdet aus dem Spiel entfernt.'}); update(); }; });
+      const twice = (ev, label) => { const b = ev.currentTarget; if (Date.now() - (+b.dataset.armed || 0) > 3000) { b.dataset.armed = Date.now(); b.textContent = label; return false; } return true; };
+      on('abort', ev => { if (twice(ev, 'Wirklich beenden?') && game.abort()) update(); });
+      on('again', () => { if (game.toLobby()) update(); });
+      document.querySelectorAll('[data-kick]').forEach(b => { b.onclick = ev => {
+        if (b.dataset.confirm && !twice(ev, 'Wirklich entfernen?')) return;
+        const id = b.dataset.kick; kicked.add(id); game.removeTeam(id); net.send(id, {t: 'error', msg: 'Ihr wurdet aus dem Spiel entfernt.'}); update(); }; });
       if (game.phase === 'lobby') bindSettings();
     }
     function tickRender() {
@@ -396,7 +405,7 @@
       open: () => { if (role === 'wichtrup') net.send({t: 'hello', cid: me.cid, role, pin}); else if (me.name) net.send({t: 'hello', cid: me.cid, role, name: me.name}); render(); },
       message: m => {
         if (!m) return;
-        if (m.t === 'error') { error = m.msg; render(); return; }
+        if (m.t === 'error') { error = m.msg; view = null; lastKey = ''; render(); return; }
         if (m.t === 'view') { view = m.v; clockOffset = m.v.now - Date.now(); error = ''; render(); }
       },
       status: s => { conn = s; const c = $('#conn'); if (c) c.textContent = s === 'online' ? '' : 'Verbindung: ' + s; }
@@ -472,7 +481,7 @@
           top = `<div class="qcard"><div class="qt">Gezogen! Wollt ihr euren Doppelzug einsetzen?</div><div class="row"><button class="main" id="dop">Doppelzug einsetzen</button><span class="timer" id="timer">${s} s</span></div></div>`;
         } else top = `<div class="status">Fertig für diese Runde. Warten auf die anderen Teams …</div>`;
       } else if (v.phase === 'wichtrup') top = `<div class="status">${v.log && v.log.length && v.log[v.log.length - 1].doppel ? 'Wichtrup macht einen Doppelzug …' : 'Wichtrup ist am Zug und versteckt sich …'}</div>`;
-      else if (v.phase === 'end') top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Die Fänger gewinnen!' : 'Wichtrup gewinnt!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
+      else if (v.phase === 'end') top = `<div class="win"><h2>${winTitle(v.winner)}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
       app.innerHTML = header(v, 'Team ' + esc(m.name)) + `<div class="pad">${top}<div id="padmap"></div><div class="row"><span class="mut">Zuletzt gesehen: ${v.lastSeen ? 'Feld ' + v.lastSeen.pos : '–'}</span><span class="mut" id="conn"></span></div></div>`;
       ensureMap();
       const w = v.phase === 'end' && v.path ? {pos: v.path[v.path.length - 1].pos, label: 'Wichtrup'} : v.lastSeen && v.phase !== 'lobby' ? {pos: v.lastSeen.pos, ghost: true, label: v.lastSeen.move ? 'Zug ' + v.lastSeen.move : 'Start'} : null;
@@ -497,7 +506,7 @@
       else if (v.phase === 'wichtrup') {
         const tarnOk = w.tickets.tarnung > 0 && !w.tarnNext;
         top = `<div class="qcard"><div class="qt">${w.doppelNext ? 'Doppelzug: Zieh gleich noch einmal!' : 'Dein Zug! Tippe auf ein markiertes Feld.'}</div>${tickets}<p style="margin:0">Nächste Sichtung nach Zug ${v.nextReveal}.${w.tarnNext ? ' Deine Tarnung ist aktiv.' : ''}</p>${tarnOk ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="tarn" style="width:24px;height:24px"> Tarnung einsetzen (nächste Sichtung zeigt dich nicht)</label>' : ''}${w.tickets.geheim > 0 ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="geheim" style="width:24px;height:24px"> Geheimfahrt (die Fänger sehen nicht, womit du fährst)</label>' : ''}${!w.doppelNext && w.tickets.doppel > 0 ? '<label style="display:flex;gap:10px;align-items:center;font-weight:700"><input type="checkbox" id="wdop" style="width:24px;height:24px"> Doppelzug (danach sofort noch einmal ziehen)</label>' : ''}</div>`;
-      } else top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Erwischt!' : 'Du hast gewonnen!'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
+      } else top = `<div class="win"><h2>${v.winner === 'faenger' ? 'Erwischt!' : v.winner === 'wichtrup' ? 'Du hast gewonnen!' : 'Spiel beendet'}</h2><p style="margin:6px 0 0;font-weight:700">${esc(v.winText)}</p></div>`;
       app.innerHTML = header(v, 'Du bist Wichtrup') + `<div class="pad">${top}<div id="padmap"></div><p class="mut" id="conn"></p></div>`;
       ensureMap();
       figuresFor(v, {pos: w.pos, label: 'Du'});
