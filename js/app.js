@@ -186,6 +186,21 @@
     const LIB = 'ww-lib';
     const libAll = () => { const l = store.get(LIB); return Array.isArray(l) ? l : []; };
     const libPut = list => store.set(LIB, list);
+    // Mitgelieferte Kataloge (js/catalogs.js) bei jeder neuen Katalog-Version in die Bibliothek legen,
+    // damit die Bibliothek auch auf einem neuen Computer oder nach einem Update nicht leer ist.
+    // Gelöschte Kataloge kommen erst mit der nächsten Katalog-Version wieder.
+    (function libSeed() {
+      const cats = window.LIB_CATALOGS, ver = window.LIB_CATALOGS_VERSION || 0;
+      if (!Array.isArray(cats) || (store.get('ww-lib-seed') || 0) >= ver) return;
+      const list = libAll();
+      cats.forEach(c => {
+        const entry = {id: c.id, name: c.name, saved: new Date().toISOString(), settings: null, builtin: true, questions: c.questions.map(q => ({q: q.q, a: q.a.slice(), topic: q.topic, e: q.e}))};
+        const i = list.findIndex(x => x.id === c.id || x.name.toLowerCase() === c.name.toLowerCase());
+        if (i >= 0) list[i] = entry; else list.push(entry);
+      });
+      libPut(list);
+      store.set('ww-lib-seed', ver);
+    })();
     const fmtDate = iso => { try { return new Date(iso).toLocaleDateString('de-DE', {day: '2-digit', month: '2-digit', year: 'numeric'}); } catch (e) { return ''; } };
     const plainQ = list => list.map(q => ({q: q.q, a: q.a, topic: q.topic, e: q.e}));
     function cleanEntry(x) {
@@ -198,7 +213,7 @@
           .map(q => ({q: q.q.slice(0, 300), a: q.a.map(s => String(s).slice(0, 120)).slice(0, 4), topic: String(q.topic || '').slice(0, 40), e: String(q.e || '').slice(0, 300)}));
         if (!qs.length) qs = null;
       }
-      return {id: String(x.id || WNet.randomId(8)), name, saved: x.saved || new Date().toISOString(), settings: x.settings && typeof x.settings === 'object' ? x.settings : null, questions: qs};
+      return {id: String(x.id || WNet.randomId(8)), name, builtin: x.builtin === true || undefined, saved: x.saved || new Date().toISOString(), settings: x.settings && typeof x.settings === 'object' ? x.settings : null, questions: qs};
     }
     function libSaveCurrent(name, withQuestions) {
       const list = libAll();
@@ -220,7 +235,9 @@
     }
     function libDesc(x) {
       const s = x.settings || {};
-      const q = x.questions && x.questions.length ? `${x.questions.length} eigene Fragen` : 'Mitgelieferte Fragen';
+      const q = x.questions && x.questions.length ? `${x.questions.length} ${x.builtin ? 'mitgelieferte Fragen' : 'eigene Fragen'}` : 'Mitgelieferte Fragen';
+      const topics = x.builtin && x.questions ? [...new Set(x.questions.map(e => e.topic).filter(Boolean))].join(', ') : '';
+      if (!x.settings) return `${q}${topics ? ' (' + topics + ')' : ''} · Regeln bleiben wie eingestellt`;
       return `${q} · Klasse ${s.grade ?? '?'} · ${s.maxMoves ?? '?'} Züge · Sichtung alle ${s.revealEvery ?? '?'} · gespeichert ${fmtDate(x.saved)}`;
     }
     function openLibDialog(note) {
