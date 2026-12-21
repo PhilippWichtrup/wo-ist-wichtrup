@@ -82,7 +82,15 @@
       this.teams.push(t);
       return t;
     }
-    removeTeam(id) { if (this.phase === 'lobby') this.teams = this.teams.filter(t => t.id !== id); }
+    // Teams können jederzeit entfernt werden, auch während einer Partie.
+    removeTeam(id) {
+      const before = this.teams.length;
+      this.teams = this.teams.filter(t => t.id !== id);
+      if (this.teams.length === before || this.phase === 'lobby' || this.phase === 'end') return before !== this.teams.length;
+      if (!this.teams.length) { this.finish(null, 'Alle Teams wurden entfernt.'); return true; }
+      if (this.phase === 'hunt') this.checkHuntDone();
+      return true;
+    }
     setConnected(id, on) { const t = this.teams.find(x => x.id === id); if (t) t.connected = on; if (this.w && this.w.id === id) this.w.connected = on; }
     setWichtrup(id) { if (!this.w) this.w = {id, pos: null, tickets: {}, history: [], connected: true, tarnNext: false, doppelNext: false}; else { this.w.id = id; this.w.connected = true; } return this.w; }
 
@@ -248,6 +256,24 @@
         if (TRANSPORT.some(k => r2[k].length)) { this.w.doppelNext = true; return true; }
       }
       this.startHunt();
+      return true;
+    }
+
+    // Lehrkraft bricht die laufende Partie sofort ab (ohne Sieger)
+    abort() {
+      if (this.phase !== 'hunt' && this.phase !== 'wichtrup') return false;
+      this.finish(null, 'Das Spiel wurde von der Lehrkraft beendet.');
+      return true;
+    }
+
+    // Nach dem Ende zurück in die Lobby: Teams, Wichtrup, Regeln und Fragen bleiben
+    toLobby() {
+      if (this.phase !== 'end') return false;
+      this.phase = 'lobby'; this.move = 0; this.round = 0; this.deadline = 0;
+      this.lastSeen = null; this.reveals = []; this.results = []; this.log = [];
+      this.winner = null; this.winText = ''; this.paused = false;
+      this.teams.forEach(t => { t.pos = null; t.tickets = {}; t.q = null; t.answer = null; t.correct = null; t.moved = false; t.steps = 0; t.doppelUsed = false; });
+      if (this.w) { this.w.pos = null; this.w.tickets = {}; this.w.history = []; this.w.tarnNext = false; this.w.doppelNext = false; }
       return true;
     }
 
