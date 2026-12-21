@@ -236,7 +236,8 @@
     function libDesc(x) {
       const s = x.settings || {};
       const q = x.questions && x.questions.length ? `${x.questions.length} ${x.builtin ? 'mitgelieferte Fragen' : 'eigene Fragen'}` : 'Mitgelieferte Fragen';
-      const topics = x.builtin && x.questions ? [...new Set(x.questions.map(e => e.topic).filter(Boolean))].join(', ') : '';
+      const tl = x.builtin && x.questions ? [...new Set(x.questions.map(e => e.topic).filter(Boolean))] : [];
+      const topics = tl.slice(0, 5).join(', ') + (tl.length > 5 ? ' …' : '');
       if (!x.settings) return `${q}${topics ? ' (' + topics + ')' : ''} · Regeln bleiben wie eingestellt`;
       return `${q} · Klasse ${s.grade ?? '?'} · ${s.maxMoves ?? '?'} Züge · Sichtung alle ${s.revealEvery ?? '?'} · gespeichert ${fmtDate(x.saved)}`;
     }
