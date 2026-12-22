@@ -7,6 +7,10 @@
 
   function randomId(n = 6) { const c = 'abcdefghjkmnpqrstuvwxyz23456789'; let s = ''; const a = crypto.getRandomValues(new Uint8Array(n)); a.forEach(x => { s += c[x % c.length]; }); return s; }
 
+  // Nach einem Abbruch wieder beim Vermittlungsserver anmelden. Scheitert schon die erste Anmeldung,
+  // zerstört PeerJS das Objekt; dann hilft nur ein neues.
+  function again(peer, create) { if (peer.destroyed) create(); else if (peer.disconnected) try { peer.reconnect(); } catch (e) {} }
+
   // ---------- Host ----------
   function host(code, local, handlers) {
     const clients = new Map(); // cid -> send(msg)
@@ -34,16 +38,17 @@
     const open = () => {
       peer = new Peer(PREFIX + code, {debug: 0});
       peer.on('open', () => setStatus('online'));
-      peer.on('disconnected', () => { setStatus('reconnecting'); setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1500); });
+      peer.on('disconnected', () => { setStatus('reconnecting'); setTimeout(() => again(peer, open), 1500); });
       peer.on('error', err => { setStatus('error:' + (err && err.type)); if (err && err.type === 'unavailable-id') handlers.idTaken && handlers.idTaken(); });
       peer.on('connection', conn => {
         let cid = null;
+        const sendTo = msg => conn.open && conn.send(msg);
         conn.on('data', d => {
           if (!d || typeof d !== 'object') return;
-          if (d.t === 'hello' && typeof d.cid === 'string') { cid = d.cid.slice(0, 40); clients.set(cid, msg => conn.open && conn.send(msg)); }
+          if (d.t === 'hello' && typeof d.cid === 'string') { cid = d.cid.slice(0, 40); clients.set(cid, sendTo); }
           if (cid) handlers.message(cid, d);
         });
-        conn.on('close', () => { if (cid && clients.get(cid)) { clients.delete(cid); handlers.leave && handlers.leave(cid); } });
+        conn.on('close', () => { if (cid && clients.get(cid) === sendTo) { clients.delete(cid); handlers.leave && handlers.leave(cid); } });
         conn.on('error', () => {});
       });
     };
@@ -64,21 +69,32 @@
       return api;
     }
 
-    let peer = null, conn = null, timer = null;
+    // Status, solange keine Verbindung steht: 'nosignal' (Vermittlungsserver nicht erreichbar),
+    // 'nohost' (kein Spiel mit diesem Code), 'blocked' (Spiel gefunden, Verbindung kommt nicht zustande)
+    const TIMEOUT = 12000;
+    let peer = null, conn = null, timer = null, watchdog = null;
+    const drop = status => { clearTimeout(watchdog); const c = conn; conn = null; if (c) try { c.close(); } catch (e) {} setStatus(status); retry(); };
     const connect = () => {
-      if (!peer || peer.destroyed) return;
-      if (peer.disconnected) { try { peer.reconnect(); } catch (e) {} return; }
-      conn = peer.connect(PREFIX + code, {reliable: true});
-      conn.on('open', () => { setStatus('online'); handlers.open && handlers.open(); });
-      conn.on('data', d => handlers.message(d));
-      conn.on('close', () => { setStatus('reconnecting'); retry(); });
-      conn.on('error', () => { setStatus('reconnecting'); retry(); });
+      if (!peer || peer.destroyed || (conn && conn.open)) return;
+      if (peer.disconnected) { again(peer, start); return; }
+      clearTimeout(watchdog);
+      const old = conn; conn = null; if (old) try { old.close(); } catch (e) {}
+      const c = conn = peer.connect(PREFIX + code, {reliable: true});
+      watchdog = setTimeout(() => { if (c === conn && !c.open) drop('blocked'); }, TIMEOUT);
+      c.on('open', () => { if (c !== conn) return; clearTimeout(watchdog); setStatus('online'); handlers.open && handlers.open(); });
+      c.on('data', d => { if (c === conn) handlers.message(d); });
+      c.on('close', () => { if (c === conn) drop('reconnecting'); });
+      c.on('error', () => { if (c === conn) drop(c.open ? 'reconnecting' : 'blocked'); });
     };
     const retry = () => { clearTimeout(timer); timer = setTimeout(connect, 2000); };
-    peer = new Peer({debug: 0});
-    peer.on('open', connect);
-    peer.on('disconnected', () => { setStatus('reconnecting'); setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 1500); });
-    peer.on('error', err => { setStatus('reconnecting'); if (err && err.type === 'peer-unavailable') retry(); });
+    const start = () => {
+      const p = peer = new Peer({debug: 0});
+      const slow = setTimeout(() => { if (p === peer && !p.open) setStatus('nosignal'); }, TIMEOUT);
+      p.on('open', () => { clearTimeout(slow); connect(); });
+      p.on('disconnected', () => { clearTimeout(slow); if (!conn || !conn.open) setStatus('nosignal'); setTimeout(() => { if (p === peer) again(p, start); }, 1500); });
+      p.on('error', err => { if (err && err.type === 'peer-unavailable') { if (!conn || !conn.open) drop('nohost'); } });
+    };
+    start();
     api.send = m => { if (conn && conn.open) conn.send(m); };
     document.addEventListener('visibilitychange', () => { if (!document.hidden && (!conn || !conn.open)) retry(); });
     return api;
