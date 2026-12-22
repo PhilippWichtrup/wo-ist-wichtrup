@@ -417,13 +417,22 @@
         if (m.t === 'error') { error = m.msg; render(); return; }
         if (m.t === 'view') { view = m.v; clockOffset = m.v.now - Date.now(); error = ''; render(); }
       },
-      status: s => { conn = s; const c = $('#conn'); if (c) c.textContent = s === 'online' ? '' : 'Verbindung: ' + s; }
+      status: s => { conn = s; const c = $('#conn'); if (c) c.textContent = connText(); }
     });
     setInterval(() => {
       const t = $('#timer'); if (t && view) { const s = secsLeft(view); t.textContent = s + ' s'; const b = $('#tbar'); if (b) b.style.width = (s / 60 * 100) + '%'; }
       if (role === 'team' && !me.name) return;
       if (conn === 'online' && !view) net.send({t: 'hello', cid: me.cid, role, name: me.name, pin});
     }, 1000);
+
+    function connText() {
+      return {
+        nosignal: 'Der Verbindungsserver ist nicht erreichbar. Prüft, ob das iPad Internet hat. Ein neuer Versuch läuft automatisch.',
+        nohost: 'Zu diesem Spielcode läuft gerade kein Spiel. Vergleicht den Code mit dem am TFT und scannt den QR-Code neu.',
+        blocked: 'Das Spiel ist da, aber dieses Netz lässt die Verbindung vermutlich nicht zu. Tipp für die Lehrkraft: TFT und iPads mit einem Handy-Hotspot verbinden. Ein neuer Versuch läuft automatisch.',
+        reconnecting: 'Verbindung unterbrochen. Ein neuer Versuch läuft automatisch.'
+      }[conn] || '';
+    }
 
     function nameScreen() {
       app.innerHTML = banner('<b>Mitspielen</b>Spielcode ' + esc(code)) + `<div class="pad"><div class="card"><h2>Wie heißt euer Team?</h2><p class="mut">Ihr seid Fänger. Die Farbe eurer Figur bekommt ihr automatisch.</p><div class="row" style="margin-top:10px"><input type="text" id="nm" maxlength="24" placeholder="Teamname"><button class="go" id="ok">Los</button></div></div>
@@ -455,7 +464,7 @@
     function render() {
       if (role === 'team' && !me.name) { nameScreen(); return; }
       if (!view) {
-        app.innerHTML = banner('<b>Spielcode ' + esc(code) + '</b>') + `<div class="pad"><div class="status">${error ? esc(error) : 'Verbinde mit dem Spiel …'}</div><p class="mut" id="conn"></p></div>`;
+        app.innerHTML = banner('<b>Spielcode ' + esc(code) + '</b>') + `<div class="pad"><div class="status">${error ? esc(error) : 'Verbinde mit dem Spiel …'}</div><p class="mut" id="conn">${connText()}</p></div>`;
         return;
       }
       const v = view;
