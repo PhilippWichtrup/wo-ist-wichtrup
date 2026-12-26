@@ -225,8 +225,10 @@
       libPut(list);
       return i >= 0;
     }
+    let libActiveId = null;   // zuletzt mit „Spielen“ geladenes Rätsel
     function libLoad(entry) {
       if (game.phase !== 'lobby') return false;
+      libActiveId = entry.questions && entry.questions.length ? entry.id : null;
       if (entry.settings) game.setSettings(entry.settings);
       if (entry.questions && entry.questions.length) game.setCustom(entry.questions);
       else game.useCustom = false;
@@ -240,6 +242,11 @@
       const topics = tl.slice(0, 5).join(', ') + (tl.length > 5 ? ' …' : '');
       if (!x.settings) return `${q}${topics ? ' (' + topics + ')' : ''} · Regeln bleiben wie eingestellt`;
       return `${q} · Klasse ${s.grade ?? '?'} · ${s.maxMoves ?? '?'} Züge · Sichtung alle ${s.revealEvery ?? '?'} · gespeichert ${fmtDate(x.saved)}`;
+    }
+    const TRASH = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
+    function libQRows(x) {
+      return x.questions.map((q, i) => `<li class="libq"><span class="nr">${i + 1}.</span><div><b>${esc(q.q)}</b><br><span class="mut">Richtig: ${esc(q.a[0])}${q.topic ? ' · ' + esc(q.topic) : ''}</span></div>
+        <button class="trash" data-qdel="${i}" title="Frage löschen" aria-label="Frage ${i + 1} löschen">${TRASH}</button></li>`).join('');
     }
     function openLibDialog(note) {
       render();
@@ -257,7 +264,8 @@
           <span id="lmsg" style="font-weight:700">${note ? esc(note) : ''}</span></div>
         <h3>Gespeicherte Rätsel (${list.length})</h3>
         <div class="lib">${list.map(x => `<div class="libitem"><div><b>${esc(x.name)}</b><br><span class="mut">${esc(libDesc(x))}</span></div>
-          <div class="row" style="margin-left:auto;flex-wrap:nowrap"><button class="main" data-lplay="${esc(x.id)}" ${game.phase === 'lobby' ? '' : 'disabled'}>Spielen</button><button class="warn" data-ldel="${esc(x.id)}">Löschen</button></div></div>`).join('') || '<p class="mut">Noch nichts gespeichert. Erstelle Fragen mit Claude, stell die Regeln ein und speichere oben.</p>'}</div>
+          <div class="row" style="margin-left:auto;flex-wrap:nowrap">${x.questions && x.questions.length ? `<button data-lshow="${esc(x.id)}">Fragen ansehen</button>` : ''}<button class="main" data-lplay="${esc(x.id)}" ${game.phase === 'lobby' ? '' : 'disabled'}>Spielen</button><button class="warn" data-ldel="${esc(x.id)}">Löschen</button></div>
+          <div class="libqs" data-lqs="${esc(x.id)}" hidden></div></div>`).join('') || '<p class="mut">Noch nichts gespeichert. Erstelle Fragen mit Claude, stell die Regeln ein und speichere oben.</p>'}</div>
         <div class="card" style="display:grid;gap:8px"><h3>Auf einen anderen Computer mitnehmen</h3>
           <p class="mut" style="margin:0">Die Bibliothek liegt nur in diesem Browser auf diesem Computer. Mit „Exportieren“ lädst du alle Rätsel als Datei herunter, mit „Importieren“ holst du sie woanders wieder herein.</p>
           <div class="row"><button id="lexp" ${list.length ? '' : 'disabled'}>Exportieren</button><button id="limp">Importieren</button><input type="file" id="lfile" accept=".json,application/json" hidden></div></div></div>`;
@@ -272,6 +280,43 @@
       d.querySelectorAll('[data-lplay]').forEach(b => { b.onclick = () => {
         const x = libAll().find(e => e.id === b.dataset.lplay);
         if (x && libLoad(x)) d.hidden = true;
+      }; });
+      // Fragen eines Rätsels aufklappen und einzeln per Papierkorb löschen
+      d.querySelectorAll('[data-lshow]').forEach(b => { b.onclick = () => {
+        const id = b.dataset.lshow, box = d.querySelector(`[data-lqs="${CSS.escape(id)}"]`);
+        if (!box.hidden) { box.hidden = true; b.textContent = 'Fragen ansehen'; return; }
+        let undo = null;
+        const draw = msg => {
+          const x = libAll().find(e => e.id === id);
+          if (!x) { box.hidden = true; return; }
+          const item = b.closest('.libitem');
+          item.querySelector('.mut').textContent = libDesc(x);
+          const qs = x.questions || [];
+          box.innerHTML = (msg ? `<div class="row libundo"><span>${esc(msg)}</span>${undo ? '<button id="lqundo">Rückgängig</button>' : ''}</div>` : '')
+            + (qs.length ? `<ol class="libql">${libQRows(x)}</ol>` : '<p class="mut">Keine eigenen Fragen mehr. Beim Spielen werden die mitgelieferten Fragen genommen.</p>');
+          box.querySelectorAll('[data-qdel]').forEach(t => { t.onclick = () => {
+            const list = libAll(), e = list.find(y => y.id === id); if (!e || !e.questions) return;
+            const i = +t.dataset.qdel, [gone] = e.questions.splice(i, 1);
+            undo = {i, q: gone};
+            if (!e.questions.length) e.questions = null;
+            libPut(list); syncActive(e);
+            draw('Frage gelöscht: „' + (gone.q.length > 60 ? gone.q.slice(0, 57) + '…' : gone.q) + '“');
+          }; });
+          const u = box.querySelector('#lqundo');
+          if (u) u.onclick = () => {
+            const list = libAll(), e = list.find(y => y.id === id); if (!e || !undo) return;
+            e.questions = e.questions || [];
+            e.questions.splice(Math.min(undo.i, e.questions.length), 0, undo.q);
+            undo = null; libPut(list); syncActive(e); draw('Frage wiederhergestellt.');
+          };
+        };
+        // Ist dieses Rätsel gerade geladen, gilt die Änderung auch sofort fürs aktuelle Spiel
+        const syncActive = e => {
+          if (libActiveId !== e.id || game.phase !== 'lobby') return;
+          if (e.questions && e.questions.length) game.setCustom(e.questions); else { game.custom = []; game.useCustom = false; }
+          update();
+        };
+        box.hidden = false; b.textContent = 'Fragen zuklappen'; draw();
       }; });
       d.querySelectorAll('[data-ldel]').forEach(b => { let armed = 0; b.onclick = () => {
         if (Date.now() - armed > 3000) { armed = Date.now(); b.textContent = 'Wirklich?'; return; }
